@@ -595,6 +595,12 @@ function drawClip(c, t, x0, w, isSel) {
     g.fillStyle = '#fff'; g.save(); g.beginPath(); g.rect(x0 + 3 * DPR, ly - 14 * DPR, tw, 14 * DPR); g.clip();
     g.fillText(label, x0 + 7 * DPR, ly - 1 * DPR); g.restore();
   }
+  const lifted = drag && drag.lifted && drag.h && drag.h.c === c;
+  if (lifted) {                              // picked up: bright fill, thick dashed outline
+    g.fillStyle = t.color + '40'; roundRect(x0, yTop, w, yBot - yTop, 6 * DPR); g.fill();
+    g.save(); g.setLineDash([8 * DPR, 5 * DPR]); g.strokeStyle = '#fff'; g.lineWidth = 3 * DPR;
+    roundRect(x0 + 1.5 * DPR, yTop + 1.5 * DPR, w - 3 * DPR, yBot - yTop - 3 * DPR, 6 * DPR); g.stroke(); g.restore();
+  }
   if (isSel) {
     g.strokeStyle = t.color; g.lineWidth = 2.5 * DPR; roundRect(x0, yTop, w, yBot - yTop, 6 * DPR); g.stroke();
     // trim handles (end at top, start at bottom)
@@ -650,10 +656,14 @@ function drawFades(c, t, x0, w, yTop, yBot) {
   }
 }
 function drawFadeLabel() {                    // live readout while shaping a fade or the clip volume
-  if (!(drag && drag.moved && drag.h && (drag.h.kind === 'fade' || drag.h.kind === 'gain'))) return;
+  const movingClip = drag && drag.lifted && drag.h && drag.h.kind === 'clip';
+  if (!movingClip && !(drag && drag.moved && drag.h && (drag.h.kind === 'fade' || drag.h.kind === 'gain'))) return;
   const { c, isIn, lane } = drag.h;
   let text, anchorY;
-  if (drag.h.kind === 'gain') {
+  if (movingClip) {
+    text = 'Moving clip · starts ' + fmtShort(Math.round(c.start * 10) / 10);
+    anchorY = Math.min(H * 0.5, (Math.max(0, yOf(c.start + c.dur)) + Math.min(H, yOf(c.start))) / 2);
+  } else if (drag.h.kind === 'gain') {
     text = 'Clip volume · ' + fmtDb(c.db);
     anchorY = (Math.max(0, yOf(c.start + c.dur)) + Math.min(H, yOf(c.start))) / 2;
   } else {
@@ -687,6 +697,7 @@ function roundRect(x, y, w, h, r) {
 
 // ---------- touch on the road ----------
 const pts = new Map(); let drag = null, pinch = null, lastGainTap = { id: null, at: 0 };
+const LIFT_MS = 380; let liftTimer = 0, liftHintShown = false;
 function hit(x, y) {                         // x,y in device px
   const lane = Math.floor(x / laneW()), t = proj.tracks[lane]; if (!t) return null;
   {                                          // fade handles win over everything else near them
@@ -726,13 +737,26 @@ cv.addEventListener('pointerdown', (e) => {
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pts.size === 2) {                       // pinch zoom
     const [a, b] = [...pts.values()];
-    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), pps }; drag = null; return;
+    clearTimeout(liftTimer);
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), pps }; drag = null; render(); return;
   }
   if (rec) return;
   const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * DPR, y = (e.clientY - r.top) * DPR;
   const h = hit(x, y);
-  drag = { h, x0: e.clientX, y0: e.clientY, moved: false, ph0: curTime(), wasPlaying: playing };
+  drag = { h, x0: e.clientX, y0: e.clientY, moved: false, ph0: curTime(), wasPlaying: playing, lifted: false };
   if (h && h.c) drag.orig = { ...h.c };
+  // A plain drag always scrolls the song, even on top of a clip.
+  // To move a clip, press and HOLD it until it lifts (buzz + glow), then drag.
+  clearTimeout(liftTimer);
+  if (h && h.kind === 'clip') {
+    const mine = drag;
+    liftTimer = setTimeout(() => {
+      if (drag !== mine || mine.moved) return;
+      mine.lifted = true; sel = mine.h.c.id; armed = mine.h.t.id;
+      try { navigator.vibrate && navigator.vibrate(25); } catch (err) {}
+      refreshButtons(); renderHeads(); render();
+    }, LIFT_MS);
+  }
 });
 cv.addEventListener('pointermove', (e) => {
   if (!pts.has(e.pointerId)) return;
@@ -748,9 +772,12 @@ cv.addEventListener('pointermove', (e) => {
   if (!drag.moved) {
     drag.moved = true;
     const k = drag.h && drag.h.kind;
-    if (k === 'clip' && drag.h.c.id !== sel) { sel = drag.h.c.id; refreshButtons(); }
-    if (k === 'fade' || k === 'gain') { commit(); sel = drag.h.c.id; drag.wasPlaying = false; }   // keeps playing; re-cued on release
-    else if (k === 'clip' || k === 'trimEnd' || k === 'trimStart') { commit(); if (playing) { ph = curTime(); playing = false; stopVoices(); } }
+    clearTimeout(liftTimer);
+    if (k === 'clip' && !drag.lifted) drag.h = { kind: 'empty', t: drag.h.t, lane: drag.h.lane };   // not held: scroll
+    if (k === 'gain' && Math.abs(dy) > Math.abs(dx)) drag.h = { kind: 'empty', t: drag.h.t, lane: drag.h.lane };   // volume grips are sideways-only
+    if (k === 'clip' && drag.lifted && drag.h.c.id !== sel) { sel = drag.h.c.id; refreshButtons(); }
+    if ((k === 'fade' || k === 'gain') && drag.h.kind !== 'empty') { commit(); sel = drag.h.c.id; drag.wasPlaying = false; }   // keeps playing; re-cued on release
+    else if ((k === 'clip' && drag.lifted) || k === 'trimEnd' || k === 'trimStart') { commit(); if (playing) { ph = curTime(); playing = false; stopVoices(); } }
     else { if (playing) { ph = curTime(); playing = false; stopVoices(); } }
   }
   const k = drag.h ? drag.h.kind : 'empty', dt = -dy / pps, o = drag.orig;
@@ -791,6 +818,7 @@ cv.addEventListener('pointermove', (e) => {
 });
 function endPointer(e) {
   pts.delete(e.pointerId);
+  clearTimeout(liftTimer);
   if (pinch) { if (pts.size < 2) pinch = null; drag = null; return; }
   if (!drag) return;
   const d = drag; drag = null;
@@ -823,6 +851,7 @@ function endPointer(e) {
   }
   if (!d.moved) {                            // a tap
     const k = d.h && d.h.kind;
+    if (k === 'clip' && !d.lifted && !liftHintShown) { liftHintShown = true; setTimeout(() => toast('Drag scrolls the song · hold a clip to move it'), 10); }
     sel = (k === 'clip' || k === 'trimEnd' || k === 'trimStart') ? d.h.c.id : null;
     if (d.h && d.h.t) armed = d.h.t.id;
     render(); renderHeads(); refreshButtons();

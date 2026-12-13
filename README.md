@@ -10,7 +10,10 @@ flows down onto it, and each track is a vertical lane.
 - Import MP3, M4A, WAV, OGG or FLAC at the playhead
 - Record from the mic onto the selected track while the other tracks play
 - Clip editing: move (drag along the lane, or sideways to another track), trim either end, split at the playhead, copy, delete
-- Undo and redo, pinch to zoom, drag the road to move through the song
+- Undo and redo, pinch to zoom
+- Navigation vs. moving: a plain drag ALWAYS scrolls the song, even on top of a clip.
+  To move a clip, press and hold it until it lifts (short buzz, dashed glowing outline, "Moving clip" label), then drag
+  up/down in time or sideways to another track. Let go to drop it.
 - Fades on every clip, shaped by hand: each clip has two round handles on its right edge
   (fade-in near the start, fade-out near the end)
   - Tap a handle to add a 0.5 s fade
