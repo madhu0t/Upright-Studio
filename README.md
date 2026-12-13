@@ -33,6 +33,13 @@ flows down onto it, and each track is a vertical lane.
 - Saves the project on the phone automatically
 - Project files: ⋯ › "Save project file" writes the whole edit (tracks, clips, fades, volumes) plus all its audio into
   one `.upright` file in Downloads › Upright Studio. "Open project file" loads one back (Undo returns to the project you had open)
+- Song tempo and track key
+  - ⋯ menu › **Song tempo**: one tempo for the whole mix, 50–150 % (−5 / −1 / +1 / +5 / back to 100 %), key unchanged.
+    The edit stays in original time (ruler, markers, clips); playback and export run at the new tempo, and the LCD shows
+    TEMPO xx %. Recording works at 100 % only.
+  - Track settings (tap a track name twice) › **Key**: shift that track −12…+12 semitones without changing its tempo.
+    The header shows ▲/▼ and the number.
+  - Changes are processed in a few seconds (progress shown), cached, and the original audio is never changed.
 - Exports the mix as WAV or MP3 (192 kbps stereo) to Downloads › Upright Studio
 
 ## Build
@@ -41,4 +48,5 @@ Every push to `main` makes GitHub Actions build the APK and publish it under **R
 
 ## Credits
 
-MP3 encoding uses [lamejs](https://github.com/zhuker/lamejs) (LGPL-3.0), a JavaScript port of LAME. See `app/src/main/assets/lame-LICENSE.txt`.
+Tempo and key changes use [soundtouchjs](https://github.com/cutterbl/SoundTouchJS) (LGPL-2.1), see
+`app/src/main/assets/soundtouch-LICENSE.txt`. MP3 encoding uses [lamejs](https://github.com/zhuker/lamejs) (LGPL-3.0), a JavaScript port of LAME. See `app/src/main/assets/lame-LICENSE.txt`.

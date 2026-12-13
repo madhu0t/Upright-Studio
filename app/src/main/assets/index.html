@@ -73,6 +73,8 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
 .sheet input[type=range]{accent-color:var(--sig);width:100%;height:28px}
 .sheet input[type=text]{font:16px Barlow,sans-serif;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--bg);color:var(--ink);width:100%}
 .sheet .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sheet .step{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) 1.4fr repeat(2,minmax(0,1fr));gap:6px;align-items:center}
+.sheet .step output{font:20px "Share Tech Mono",monospace;text-align:center}
 .danger{color:var(--rec)}
 .hint{color:var(--ink2);font-size:13px;margin:0}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -124,6 +126,9 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
     <input type="range" id="tsVol" min="0" max="150" value="100" aria-label="Track volume">
     <div class="lbl"><span>Pan</span><span id="tsPanV">C</span></div>
     <input type="range" id="tsPan" min="-100" max="100" value="0" aria-label="Track pan">
+    <div class="lbl"><span>Key (semitones, tempo unchanged)</span><span id="tsKeyName"></span></div>
+    <div class="step"><button id="tsKeyDn2" aria-label="Down a whole tone">−2</button><button id="tsKeyDn" aria-label="Down a semitone">−1</button><output id="tsKeyV">0</output><button id="tsKeyUp" aria-label="Up a semitone">+1</button><button id="tsKeyUp2" aria-label="Up a whole tone">+2</button></div>
+    <button id="tsKeyReset">Original key</button>
     <div class="row2"><button id="tsArm">Record here</button><button id="tsDel" class="danger">Delete track</button></div>
     <button id="tsClose">Done</button>
   </div>
@@ -132,6 +137,9 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
 <div class="sheet" id="menuSheet" role="dialog" aria-modal="true" aria-labelledby="msTitle">
   <div class="box">
     <h2 id="msTitle">Project</h2>
+    <div class="lbl"><span>Song tempo (all tracks, key unchanged)</span><span id="tempoHint"></span></div>
+    <div class="step"><button id="tpDn5" aria-label="Tempo down 5 percent">−5</button><button id="tpDn" aria-label="Tempo down 1 percent">−1</button><output id="tempoV">100%</output><button id="tpUp" aria-label="Tempo up 1 percent">+1</button><button id="tpUp5" aria-label="Tempo up 5 percent">+5</button></div>
+    <button id="tpReset">Original tempo (100%)</button>
     <div class="row2"><button id="exportBtn">Export mix · WAV</button><button id="exportMp3Btn">Export mix · MP3</button></div>
     <div class="row2"><button id="saveProjBtn">Save project file</button><button id="openProjBtn">Open project file</button></div>
     <input id="projIn" type="file" accept=".upright,application/octet-stream" hidden>
@@ -142,7 +150,7 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
   </div>
 </div>
 
-<script src="lame.min.js"></script><!-- LAME MP3 encoder (lamejs, LGPL-3.0, see lame-LICENSE.txt) -->
+<script src="lame.min.js"></script><script src="soundtouch.min.js"></script><!-- SoundTouch time-stretch/pitch (soundtouchjs, LGPL-2.1, see soundtouch-LICENSE.txt) --><!-- LAME MP3 encoder (lamejs, LGPL-3.0, see lame-LICENSE.txt) -->
 <script>
 const $ = (id) => document.getElementById(id);
 const COLORS = ['#8b5cf6', '#2f86ff', '#14b8a6', '#f59e0b', '#ef4444', '#ec4899'];
@@ -178,7 +186,7 @@ function curveName(bend, isIn) {              // named in time order
   return (Math.abs(bend) >= 0.6 ? 'Strong ease ' : 'Ease ') + (easeIn ? 'in' : 'out');
 }
 // Volume envelope for one scheduled clip, starting `skip` s into it, at context time `when`.
-function envelope(param, c, skip, when) {
+function envelope(param, c, skip, when, T = 1) {   // T = song tempo: clip seconds run T times faster
   const A = Math.min(0.004, (c.dur - skip) / 3);   // tiny ramp so starts and cuts never click
   const fi = Math.max(0, Math.min(c.fi || 0, c.dur)), fo = Math.max(0, Math.min(c.fo || 0, c.dur - fi));
   const rels = [skip + A];
@@ -193,11 +201,68 @@ function envelope(param, c, skip, when) {
   let last = skip;
   for (const r of rels) {
     if (r <= last + 1e-5 || r >= c.dur - 1e-6) continue;
-    param.linearRampToValueAtTime(fadeGainAt(c, r) * G, when + (r - skip));
+    param.linearRampToValueAtTime(fadeGainAt(c, r) * G, when + (r - skip) / T);
     last = r;
   }
-  param.linearRampToValueAtTime(0, when + (c.dur - skip));
+  param.linearRampToValueAtTime(0, when + (c.dur - skip) / T);
 }
+
+// ---------- song tempo & track key ----------
+// proj.tempo: one tempo for the whole mix (1 = original). t.semi: key shift per track in semitones.
+// The edit always stays in ORIGINAL time (ruler, markers, clip positions); playback and export run it at proj.tempo.
+// Tracks that need it get a time-stretched / pitch-shifted copy of their audio (SoundTouch), made once and cached.
+const songTempo = () => proj.tempo || 1;
+const stretchCache = new Map();               // "src|tempo|semi" -> AudioBuffer
+const stretchKey = (src, T, semi) => src + '|' + T.toFixed(3) + '|' + (semi || 0);
+function needsStretch(t) { return Math.abs(songTempo() - 1) > 1e-3 || (t.semi || 0) !== 0; }
+async function stretchBuffer(buf, T, semi, prog) {
+  const { SoundTouch, SimpleFilter } = SoundTouchJS;
+  const sr = buf.sampleRate, n = buf.length, pad = sr;     // 1 s of silence flushes the tail out
+  const L0 = buf.getChannelData(0), R0 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L0;
+  const src = { extract(target, num, pos) {
+    const m = Math.max(0, Math.min(num, n + pad - pos));
+    for (let i = 0; i < m; i++) { const p = pos + i; target[2 * i] = p < n ? L0[p] : 0; target[2 * i + 1] = p < n ? R0[p] : 0; }
+    return m;
+  } };
+  const st = new SoundTouch(); st.tempo = T; st.pitchSemitones = semi;
+  const f = new SimpleFilter(src, st);
+  const want = Math.max(1, Math.round(n / T)), out = ctx.createBuffer(2, want, sr);
+  const OL = out.getChannelData(0), OR = out.getChannelData(1), tmp = new Float32Array(8192);
+  let w = 0, last = Date.now();
+  while (w < want) {
+    const k = f.extract(tmp, 4096); if (!k) break;
+    const m = Math.min(k, want - w);
+    for (let i = 0; i < m; i++) { OL[w + i] = tmp[2 * i]; OR[w + i] = tmp[2 * i + 1]; }
+    w += m;
+    if (Date.now() - last > 100) { prog(w / want); await new Promise((r) => setTimeout(r, 0)); last = Date.now(); }
+  }
+  return out;
+}
+let stretching = null;
+async function ensureStretched() {             // make sure every clip has the audio it needs at the current tempo/keys
+  while (stretching) await stretching;
+  stretching = (async () => {
+    await ensureCtx();
+    const T = songTempo(), jobs = [], need = new Set();
+    for (const t of proj.tracks) {
+      if (!needsStretch(t)) continue;
+      for (const c of t.clips) {
+        const k = stretchKey(c.src, T, t.semi); need.add(k);
+        if (!stretchCache.has(k) && sources.has(c.src) && !jobs.some((j) => j.k === k)) jobs.push({ k, src: c.src, semi: t.semi || 0 });
+      }
+    }
+    for (const k of [...stretchCache.keys()]) if (!need.has(k)) stretchCache.delete(k);   // free memory
+    for (let i = 0; i < jobs.length; i++) {
+      const j = jobs[i];
+      const b = await stretchBuffer(sources.get(j.src).buffer, T, j.semi,
+        (p) => toast('Applying tempo / key… ' + Math.round((i + p) / jobs.length * 100) + '%'));
+      stretchCache.set(j.k, b);
+    }
+    if (jobs.length) toast('Tempo / key ready');
+  })();
+  try { await stretching; } finally { stretching = null; }
+}
+function keyLabel(semi) { semi = semi || 0; return semi === 0 ? 'Original' : (semi > 0 ? '+' : '−') + Math.abs(semi) + ' st'; }
 
 // ---------- markers ----------
 // c.marks holds marker positions in SOURCE time (seconds into the audio file), so they stay put when the clip is moved or trimmed.
@@ -225,7 +290,7 @@ let ph = 0;                                 // playhead time (s)
 let pps = 60;                               // zoom: pixels per second
 let undoStack = [], redoStack = [];
 let ctx = null, master = null, trackNodes = new Map(), voices = [];
-let playing = false, startCtx = 0, startPh = 0;
+let playing = false, startCtx = 0, startPh = 0, startT = 1;   // startT: song tempo this playback was started with
 let rec = null;                             // recording in progress
 const uid = () => 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -316,20 +381,23 @@ function updateMix() {
 }
 // Schedule every clip from `from` onward into `dest` graph; used live and for export.
 function scheduleClips(ac, from, when0, getDest) {
-  const out = [];
+  const out = [], T = songTempo();
   for (const t of proj.tracks) {
-    const dest = getDest(t);
+    const dest = getDest(t), stretched = needsStretch(t);
     for (const c of t.clips) {
       if (c.start + c.dur <= from) continue;
       const s = sources.get(c.src); if (!s) continue;
       const skip = Math.max(0, from - c.start), len = c.dur - skip;
       if (len <= 0.002) continue;
-      const when = when0 + Math.max(0, c.start - from);
-      const node = new AudioBufferSourceNode(ac, { buffer: s.buffer });
+      const when = when0 + Math.max(0, c.start - from) / T;
+      const sb = stretched ? stretchCache.get(stretchKey(c.src, T, t.semi)) : null;
+      const node = new AudioBufferSourceNode(ac, { buffer: sb || s.buffer });
+      if (stretched && !sb) node.playbackRate.value = T;   // not processed yet: plain speed-up so timing still holds
       const env = new GainNode(ac, { gain: 0 });
-      envelope(env.gain, c, skip, when);          // user fades + anti-click ramps
+      envelope(env.gain, c, skip, when, T);       // user fades + anti-click ramps
       node.connect(env); env.connect(dest);
-      node.start(when, c.offset + skip, len);
+      if (sb) node.start(when, (c.offset + skip) / T, len / T);
+      else node.start(when, c.offset + skip, len);
       out.push(node);
     }
   }
@@ -337,9 +405,10 @@ function scheduleClips(ac, from, when0, getDest) {
 }
 async function play() {
   await ensureCtx(); await ctx.resume();
+  await ensureStretched();
   stopVoices();
   updateMix();
-  startCtx = ctx.currentTime + 0.06; startPh = ph;
+  startCtx = ctx.currentTime + 0.06; startPh = ph; startT = songTempo();
   voices = scheduleClips(ctx, ph, startCtx, (t) => nodesFor(t).g);
   playing = true; refreshButtons();
 }
@@ -348,12 +417,13 @@ function pause() {
   if (!playing) return;
   ph = curTime(); playing = false; stopVoices(); refreshButtons();
 }
-function curTime() { return playing ? Math.max(0, startPh + (ctx.currentTime - startCtx)) : ph; }
+function curTime() { return playing ? Math.max(0, startPh + (ctx.currentTime - startCtx) * startT) : ph; }
 function restartIfPlaying() { if (playing) { ph = curTime(); play(); } }
 function projectEnd() { let e = 0; proj.tracks.forEach((t) => t.clips.forEach((c) => e = Math.max(e, c.start + c.dur))); return e; }
 
 // ---------- recording ----------
 async function startRec() {
+  if (Math.abs(songTempo() - 1) > 1e-3) { toast('Set the song tempo back to 100% to record'); return; }
   await ensureCtx(); await ctx.resume();
   let stream;
   try {
@@ -583,7 +653,8 @@ async function renderMix() {
   if (!end) { toast('Nothing to export yet'); return null; }
   pause();
   toast('Mixing…');
-  const sr = 44100, oc = new OfflineAudioContext(2, Math.ceil((end + 0.2) * sr), sr);
+  await ensureStretched();
+  const sr = 44100, oc = new OfflineAudioContext(2, Math.ceil((end / songTempo() + 0.2) * sr), sr);
   const m = new GainNode(oc); m.connect(oc.destination);
   const dests = new Map();
   scheduleClips(oc, 0, 0, (t) => {
@@ -1096,7 +1167,7 @@ function renderHeads() {
   proj.tracks.forEach((t) => {
     const d = document.createElement('div'); d.className = 'head' + (t.id === armed ? ' armed' : '');
     const nm = document.createElement('button'); nm.className = 'nm';
-    nm.innerHTML = '<i></i><span></span>'; nm.firstChild.style.background = t.color; nm.lastChild.textContent = t.name;
+    nm.innerHTML = '<i></i><span></span>'; nm.firstChild.style.background = t.color; nm.lastChild.textContent = t.name + (t.semi ? ' ' + (t.semi > 0 ? '▲' : '▼') + Math.abs(t.semi) : '');
     nm.setAttribute('aria-label', t.name + ' settings' + (t.id === armed ? ', recording target' : ''));
     nm.onclick = () => { if (armed !== t.id) { armed = t.id; renderHeads(); toast('Recording goes to ' + t.name + '. Tap again for settings.'); } else openTrack(t); };
     const ms = document.createElement('div'); ms.className = 'ms';
@@ -1146,7 +1217,7 @@ function openTrack(t) {
   sheetTrack = t;
   $('tsTitle').textContent = t.name; $('tsName').value = t.name;
   $('tsVol').value = Math.round(t.vol * 100); $('tsPan').value = Math.round(t.pan * 100);
-  sheetLabels(); $('trackSheet').classList.add('open');
+  sheetLabels(); showKey(); $('trackSheet').classList.add('open');
 }
 function sheetLabels() {
   const t = sheetTrack; if (!t) return;
@@ -1169,6 +1240,46 @@ document.querySelectorAll('.sheet').forEach((s) => s.addEventListener('click', (
 $('menuBtn').onclick = () => $('menuSheet').classList.add('open');
 $('exportBtn').onclick = () => { closeSheets(); exportMix('wav'); };
 $('exportMp3Btn').onclick = () => { closeSheets(); exportMix('mp3'); };
+// song tempo: 50–150 %, applied to the whole mix; the stretch is prepared right away so Play starts quickly
+function showTempo() {
+  const pct = Math.round(songTempo() * 100);
+  $('tempoV').textContent = pct + '%';
+  const end = projectEnd();
+  $('tempoHint').textContent = end && pct !== 100 ? 'song plays in ' + fmt(end / songTempo()) : '';
+  $('tpReset').disabled = pct === 100;
+  updateLcd();
+}
+let tempoTimer = 0;
+function setTempo(pct) {
+  pct = Math.max(50, Math.min(150, Math.round(pct)));
+  if (pct === Math.round(songTempo() * 100)) return;
+  if (rec) { toast('Stop recording first'); return; }
+  commit(); proj.tempo = pct / 100; showTempo(); save();
+  clearTimeout(tempoTimer);                   // wait for the taps to settle, then process & re-cue
+  tempoTimer = setTimeout(() => { ensureStretched().then(() => restartIfPlaying()); }, 600);
+}
+$('tpDn5').onclick = () => setTempo(songTempo() * 100 - 5); $('tpDn').onclick = () => setTempo(songTempo() * 100 - 1);
+$('tpUp').onclick = () => setTempo(songTempo() * 100 + 1); $('tpUp5').onclick = () => setTempo(songTempo() * 100 + 5);
+$('tpReset').onclick = () => setTempo(100);
+$('menuBtn').addEventListener('click', showTempo);
+// track key: −12…+12 semitones
+function showKey() {
+  const t = sheetTrack; if (!t) return;
+  $('tsKeyV').textContent = (t.semi > 0 ? '+' : '') + (t.semi || 0); $('tsKeyName').textContent = keyLabel(t.semi);
+  $('tsKeyReset').disabled = !t.semi;
+}
+let keyTimer = 0;
+function setKey(semi) {
+  const t = sheetTrack; if (!t) return;
+  semi = Math.max(-12, Math.min(12, semi));
+  if (semi === (t.semi || 0)) return;
+  commit(); t.semi = semi; showKey(); save(); renderHeads();
+  clearTimeout(keyTimer);
+  keyTimer = setTimeout(() => { ensureStretched().then(() => restartIfPlaying()); }, 600);
+}
+$('tsKeyDn2').onclick = () => setKey((sheetTrack.semi || 0) - 2); $('tsKeyDn').onclick = () => setKey((sheetTrack.semi || 0) - 1);
+$('tsKeyUp').onclick = () => setKey((sheetTrack.semi || 0) + 1); $('tsKeyUp2').onclick = () => setKey((sheetTrack.semi || 0) + 2);
+$('tsKeyReset').onclick = () => setKey(0);
 $('saveProjBtn').onclick = () => { closeSheets(); saveProjectFile(); };
 $('openProjBtn').onclick = () => $('projIn').click();
 $('projIn').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) { closeSheets(); openProjectFile(f); } });
@@ -1210,7 +1321,11 @@ function refreshButtons() {
 }
 const fmt = (t) => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + s.toFixed(1).padStart(4, '0'); };
 const fmtShort = (t) => { const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (Number.isInteger(s) ? String(s).padStart(2, '0') : s.toFixed(1).padStart(4, '0')); };
-function updateLcd() { $('tNow').textContent = fmt(curTime()); $('tInfo').textContent = rec ? '● REC ' + fmt(rec.len / (ctx ? ctx.sampleRate : 48000)) : 'ZOOM ' + Math.round(pps) + ' px/s'; }
+function updateLcd() {
+  $('tNow').textContent = fmt(curTime());
+  const T = songTempo();
+  $('tInfo').textContent = rec ? '● REC ' + fmt(rec.len / (ctx ? ctx.sampleRate : 48000)) : (Math.abs(T - 1) > 1e-3 ? 'TEMPO ' + Math.round(T * 100) + '%' : 'ZOOM ' + Math.round(pps) + ' px/s');
+}
 let toastT = 0;
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2200); }
 
