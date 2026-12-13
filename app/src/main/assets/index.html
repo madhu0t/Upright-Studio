@@ -55,9 +55,10 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
 .r3[hidden]{display:none}
 .r4{grid-template-columns:repeat(5,minmax(0,1fr))}
 .r4[hidden]{display:none}
-.dock .r4 button{background:#0e3a44;color:#d8f7ff;box-shadow:0 3px 0 #061c21;font-weight:600;font-size:14px;padding:0 2px}
-.dock .r4 button.on{background:#22d3ee;color:#062a31;box-shadow:0 3px 0 #0e7f90}
-.top #autoBtn.on{background:#22d3ee;border-color:#22d3ee;color:#062a31;font-weight:600}
+.dock .r4 button{background:#3a2a1c;color:#ffe2cc;box-shadow:0 3px 0 #140b03;font-weight:600;font-size:14px;padding:0 2px}
+.dock .r4 button.on{background:#ff6a00;color:#2a1000;box-shadow:0 3px 0 #a34300,0 0 12px #ff6a0088}
+.dock .r4 #apPan.on{background:#b8ff00;color:#1a2600;box-shadow:0 3px 0 #6f9a00,0 0 12px #b8ff0088}
+.top #autoBtn.on{background:#ff6a00;border-color:#ff6a00;color:#2a1000;font-weight:600;box-shadow:0 0 12px #ff6a0099}
 .dock .r3 button{background:#ffd400;color:#1b1c1f;box-shadow:0 3px 0 #a88c00;font-weight:600}
 .dock button{background:light-dark(#3a3b41,#f6f5f1);color:light-dark(#f2f1ec,#1b1c1f);border:0;box-shadow:0 3px 0 light-dark(#111,#aaa9a4);border-radius:12px;min-height:48px;display:flex;align-items:center;justify-content:center;gap:6px}
 .dock button:active{transform:translateY(2px);box-shadow:0 1px 0 light-dark(#111,#aaa9a4)}
@@ -283,8 +284,8 @@ function keyLabel(semi) { semi = semi || 0; return semi === 0 ? 'Original' : (se
 // Lines of points [time, value, bend]. A clip's line uses SOURCE time (moves/splits/trims with the audio);
 // a track's line uses song time (spans the whole song). Clip and track lines combine: volume multiplies, pan adds.
 const AUTO = {
-  vol: { min: 0, max: 1.5, def: 1, snap: 1, color: '#22d3ee', name: 'Volume', fmt: (v) => Math.round(v * 100) + '%' },
-  pan: { min: -1, max: 1, def: 0, snap: 0, color: '#f472b6', name: 'Pan', fmt: (v) => Math.abs(v) < 0.02 ? 'C' : (v < 0 ? 'L ' : 'R ') + Math.round(Math.abs(v) * 100) },
+  vol: { min: 0, max: 1.5, def: 1, snap: 1, color: '#ff6a00', ink: '#2a1000', name: 'Volume', fmt: (v) => Math.round(v * 100) + '%' },
+  pan: { min: -1, max: 1, def: 0, snap: 0, color: '#b8ff00', ink: '#1a2600', name: 'Pan', fmt: (v) => Math.abs(v) < 0.02 ? 'C' : (v < 0 ? 'L ' : 'R ') + Math.round(Math.abs(v) * 100) },
 };
 let autoMode = false, autoParam = 'vol', autoScope = 'clip';
 function autoVal(pts, x, def) {
@@ -316,7 +317,11 @@ function schedParam(param, pts, def, x0, x1, when0, T, map = (v) => v) {   // li
 }
 // the line being edited in Auto mode
 function autoTarget() {                       // editable only while stopped (and not recording)
-  if (!autoMode || playing || rec) return null;
+  if (playing || rec) return null;
+  return autoTargetAny();
+}
+function autoTargetAny() {                    // the line Auto mode points at, playing or not
+  if (!autoMode) return null;
   if (autoScope === 'clip') {
     const f = sel && findClip(sel); if (!f) return null;
     return { scope: 'clip', t: f.t, c: f.c, lane: proj.tracks.indexOf(f.t) };
@@ -1016,8 +1021,8 @@ function drawFadeLabel() {                    // live readout while shaping a fa
     const tw = g.measureText(text).width + 20 * DPR, th = 26 * DPR, lw = laneW();
     const bx = Math.max(4 * DPR, Math.min(W - tw - 4 * DPR, (tg.lane + 0.5) * lw - tw / 2));
     const by = Math.max(4 * DPR, Math.min(H - th - 4 * DPR, yOf(lineToSong(tg, pt[0])) - 58 * DPR));
-    g.fillStyle = '#0e7f90'; roundRect(bx, by, tw, th, th / 2); g.fill();
-    g.fillStyle = '#fff'; g.fillText(text, bx + tw / 2, by + th / 2); g.textAlign = 'left';
+    g.fillStyle = A.color; roundRect(bx, by, tw, th, th / 2); g.fill();
+    g.fillStyle = A.ink; g.fillText(text, bx + tw / 2, by + th / 2); g.textAlign = 'left';
     return;
   }
   if (!movingClip && !(drag && drag.moved && drag.h && (drag.h.kind === 'fade' || drag.h.kind === 'gain'))) return;
@@ -1043,52 +1048,65 @@ function drawFadeLabel() {                    // live readout while shaping a fa
   g.textAlign = 'left';
 }
 function drawAutoLines() {
-  const tg = autoTarget();
-  const isActive = (scope, o, p) => tg && tg.scope === scope && tgtObj(tg) === o && p === autoParam;
-  const line = (lane, p, pts, toSong, y0, y1, active) => {
-    const A = AUTO[p]; const top = Math.max(0, y0), bot = Math.min(H, y1); if (bot <= top) return;
+  const AUTO_GREY = matchMedia('(prefers-color-scheme: dark)').matches ? '#c3c7cf' : '#555a62';
+  const tg = autoTarget(), anyTg = autoTargetAny();
+  const isTarget = (scope, o, p, t) => t && t.scope === scope && tgtObj(t) === o && p === autoParam;
+  // one line: editable = fluorescent with glow; otherwise grey, points still shown so changes can be anticipated
+  const line = (lane, p, pts, toSong, fromSong, y0, y1, mode) => {   // mode: 'edit' | 'grey'
+    const A = AUTO[p], top = Math.max(0, y0), bot = Math.min(H, y1); if (bot <= top) return;
+    const edit = mode === 'edit';
     g.save();
-    g.strokeStyle = A.color; g.globalAlpha = active ? 1 : autoMode ? 0.35 : 0.5;
-    g.lineWidth = (active ? 2.6 : 1.4) * DPR; if (!active) g.setLineDash([5 * DPR, 4 * DPR]);
+    g.strokeStyle = edit ? A.color : AUTO_GREY;
+    g.globalAlpha = edit ? 1 : 0.85;
+    g.lineWidth = (edit ? 3 : 2) * DPR;
+    if (edit) { g.shadowColor = A.color; g.shadowBlur = 10 * DPR; }
+    if (!edit && p === 'pan') g.setLineDash([7 * DPR, 4 * DPR]);   // pan dashed, volume solid, so both read in grey
     g.beginPath();
     for (let y = top, k = 0; y <= bot; y += 3 * DPR, k++) {
       const x = valToX(lane, p, autoVal(pts, toSong(tOf(y)), A.def));
       if (k) g.lineTo(x, y); else g.moveTo(x, y);
     }
-    g.stroke(); g.restore();
+    g.stroke();
+    g.setLineDash([]); g.shadowBlur = 0;
+    for (const pt of pts) {                  // points (grey ones smaller)
+      const y = yOf(fromSong(pt[0])); if (y < top - 10 || y > bot + 10) continue;
+      const x = valToX(lane, p, pt[1]);
+      g.beginPath(); g.arc(x, y, (edit ? 8 : 4.5) * DPR, 0, Math.PI * 2);
+      g.fillStyle = edit ? A.color : AUTO_GREY; g.fill();
+      g.lineWidth = (edit ? 2 : 1.5) * DPR; g.strokeStyle = edit ? A.ink : 'rgba(0,0,0,.55)'; g.stroke();
+    }
+    g.restore();
   };
   proj.tracks.forEach((t, lane) => {
     for (const p of ['vol', 'pan']) {
       if (autoMode && p !== autoParam) continue;
       for (const c of t.clips) {
         const pts = lineOf(c, p); if (!pts) continue;
-        line(lane, p, pts, (st) => c.offset + (st - c.start), yOf(c.start + c.dur), yOf(c.start), isActive('clip', c, p));
+        line(lane, p, pts, (st) => c.offset + (st - c.start), (x) => c.start + (x - c.offset),
+          yOf(c.start + c.dur), yOf(c.start), isTarget('clip', c, p, tg) ? 'edit' : 'grey');
       }
-      const tp = lineOf(t, p); if (tp) line(lane, p, tp, (st) => st, 0, H, isActive('track', t, p));
+      const tp = lineOf(t, p);
+      if (tp) line(lane, p, tp, (st) => st, (x) => x, 0, H, isTarget('track', t, p, tg) ? 'edit' : 'grey');
     }
   });
-  if (!tg) return;
-  // the line being edited: guide where it is empty, then its points and curve handles
+  if (!tg) {
+    if (anyTg && !tgtPts(anyTg).length) return;   // playing with an empty target: nothing more to show
+    return;
+  }
+  // editable line: guide where it is empty, then curve handles
   const A = AUTO[autoParam], pts = tgtPts(tg);
   const y0 = tg.scope === 'clip' ? yOf(tg.c.start + tg.c.dur) : 0, y1 = tg.scope === 'clip' ? yOf(tg.c.start) : H;
   if (!pts.length) {
-    g.save(); g.strokeStyle = A.color; g.globalAlpha = 0.7; g.lineWidth = 1.5 * DPR; g.setLineDash([3 * DPR, 5 * DPR]);
+    g.save(); g.strokeStyle = A.color; g.globalAlpha = 0.8; g.lineWidth = 2 * DPR; g.setLineDash([3 * DPR, 5 * DPR]);
+    g.shadowColor = A.color; g.shadowBlur = 8 * DPR;
     const gx = valToX(tg.lane, autoParam, A.def); g.beginPath(); g.moveTo(gx, Math.max(0, y0)); g.lineTo(gx, Math.min(H, y1)); g.stroke(); g.restore();
   }
-  pts.forEach((pt, i) => {
-    const y = yOf(lineToSong(tg, pt[0])), x = valToX(tg.lane, autoParam, pt[1]);
-    if (y > -20 && y < H + 20) {
-      g.beginPath(); g.arc(x, y, 8 * DPR, 0, Math.PI * 2); g.fillStyle = A.color; g.fill();
-      g.lineWidth = 2 * DPR; g.strokeStyle = '#062a31'; g.stroke();
-    }
-    if (i < pts.length - 1) {                  // curve handle halfway between points
-      const mx = (pt[0] + pts[i + 1][0]) / 2, my = yOf(lineToSong(tg, mx)), xx = valToX(tg.lane, autoParam, autoVal(pts, mx, A.def));
-      if (my > -20 && my < H + 20) {
-        const r = 6 * DPR; g.beginPath(); g.moveTo(xx, my - r); g.lineTo(xx + r, my); g.lineTo(xx, my + r); g.lineTo(xx - r, my); g.closePath();
-        g.fillStyle = '#fff'; g.fill(); g.lineWidth = 1.5 * DPR; g.strokeStyle = A.color; g.stroke();
-      }
-    }
-  });
+  for (let i = 0; i < pts.length - 1; i++) {   // ◆ curve handles halfway between points
+    const mx = (pts[i][0] + pts[i + 1][0]) / 2, my = yOf(lineToSong(tg, mx)), xx = valToX(tg.lane, autoParam, autoVal(pts, mx, A.def));
+    if (my < -20 || my > H + 20) continue;
+    const r = 6 * DPR; g.beginPath(); g.moveTo(xx, my - r); g.lineTo(xx + r, my); g.lineTo(xx, my + r); g.lineTo(xx - r, my); g.closePath();
+    g.fillStyle = '#fff'; g.fill(); g.lineWidth = 2 * DPR; g.strokeStyle = A.color; g.stroke();
+  }
 }
 function drawLiveRec(x0, w) {
   const len = rec.len / ctx.sampleRate, yTop = yOf(rec.at + len), yBot = yOf(rec.at);
