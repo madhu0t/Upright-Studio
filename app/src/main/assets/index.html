@@ -49,7 +49,11 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
 .dock{background:var(--knob);padding:10px 10px;padding-bottom:max(10px,env(safe-area-inset-bottom));display:grid;gap:8px}
 .dock .row{display:grid;gap:8px}
 .r1{grid-template-columns:52px minmax(0,1fr) 72px minmax(0,1.1fr)}
-.r2{grid-template-columns:repeat(5,minmax(0,1fr))}
+.r2{grid-template-columns:repeat(6,minmax(0,1fr))}
+.r2 button{font-size:14px;padding:0 4px}
+.r3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.r3[hidden]{display:none}
+.dock .r3 button{background:#ffd400;color:#1b1c1f;box-shadow:0 3px 0 #a88c00;font-weight:600}
 .dock button{background:light-dark(#3a3b41,#f6f5f1);color:light-dark(#f2f1ec,#1b1c1f);border:0;box-shadow:0 3px 0 light-dark(#111,#aaa9a4);border-radius:12px;min-height:48px;display:flex;align-items:center;justify-content:center;gap:6px}
 .dock button:active{transform:translateY(2px);box-shadow:0 1px 0 light-dark(#111,#aaa9a4)}
 .dock button:disabled{box-shadow:none}
@@ -100,9 +104,15 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
   <div class="row r2">
     <button id="undo" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M12.5 8c-2.65 0-5.05 1-6.9 2.6L2 7v9h9l-3.62-3.62A7.95 7.95 0 0 1 12.5 10.5c3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></svg></button>
     <button id="redo" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="M18.4 10.6A10.4 10.4 0 0 0 11.5 8C6.85 8 2.92 11.03 1.53 15.22L3.9 16a8 8 0 0 1 7.6-5.5c1.95 0 3.73.72 5.12 1.88L13 16h9V7z"/></svg></button>
+    <button id="mark" aria-label="Add marker at the playhead">Marker</button>
     <button id="split" disabled>Split</button>
     <button id="dup" disabled>Copy</button>
     <button id="del" disabled>Delete</button>
+  </div>
+  <div class="row r3" id="segBar" hidden>
+    <button id="segKeep" aria-label="Trim the clip to this section">Keep only</button>
+    <button id="segDel" aria-label="Delete this section and leave a gap">Delete</button>
+    <button id="segRipple" aria-label="Delete this section and close the gap">Ripple del</button>
   </div>
 </nav>
 
@@ -127,7 +137,7 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
     <input id="projIn" type="file" accept=".upright,application/octet-stream" hidden>
     <button id="newBtn" class="danger">New project (clears everything)</button>
     <p class="hint">Your project saves itself on this phone as you work. "Save project file" also writes the whole edit and all its audio into one .upright file you can keep, back up or open on another phone. Exports and project files go to Downloads › Upright Studio.</p>
-    <p class="hint">Gestures: drag the road to move through the song · pinch to zoom · tap a clip to select · hold a clip until it lifts, then drag to move it (sideways to change track) · drag the bars at a selected clip's ends to trim.</p>
+    <p class="hint">Gestures: drag the road to move through the song · pinch to zoom · tap a clip to select · hold a clip until it lifts, then drag to move it (sideways to change track) · Marker drops a marker on the clip under the playhead (works while playing); drag a marker's flag to move it, double-tap the flag to remove it · tap between two markers to select that section, then Keep only, Delete or Ripple delete · drag the bars at a selected clip's ends to trim.</p>
     <button id="msClose">Close</button>
   </div>
 </div>
@@ -189,10 +199,27 @@ function envelope(param, c, skip, when) {
   param.linearRampToValueAtTime(0, when + (c.dur - skip));
 }
 
+// ---------- markers ----------
+// c.marks holds marker positions in SOURCE time (seconds into the audio file), so they stay put when the clip is moved or trimmed.
+function clipMarks(c) {                       // visible markers, as seconds from the clip's start, sorted
+  return (c.marks || []).map((m) => m - c.offset).filter((r) => r > 0.005 && r < c.dur - 0.005).sort((a, b) => a - b);
+}
+function segmentAt(c, rel) {                  // the section between the markers around `rel`
+  const ms = clipMarks(c); let a = 0, b = c.dur;
+  for (const m of ms) { if (m <= rel) a = m; else { b = m; break; } }
+  return { clip: c.id, a, b };
+}
+function activeSeg() {
+  if (!selSeg || selSeg.clip !== sel) return null;
+  const f = findClip(sel); if (!f) return null;
+  return { ...selSeg, c: f.c, t: f.t };
+}
+
 // ---------- state ----------
 let proj = { tracks: [], nextId: 1 };        // saved to the phone
 const sources = new Map();                  // srcId -> {name, buffer, peaks, bytes}
 let sel = null;                             // selected clip id
+let selSeg = null;                          // {clip, a, b}: a section between markers, seconds from the clip's start
 let armed = null;                           // track id recordings go to
 let ph = 0;                                 // playhead time (s)
 let pps = 60;                               // zoom: pixels per second
@@ -408,13 +435,13 @@ function changed(noRestart) {
 }
 function undo() {
   if (!undoStack.length) return;
-  redoStack.push(JSON.stringify(proj)); proj = JSON.parse(undoStack.pop());
+  redoStack.push(JSON.stringify(proj)); proj = JSON.parse(undoStack.pop()); selSeg = null;
   if (sel && !findClip(sel)) sel = null;
   changed(); toast('Undone');
 }
 function redo() {
   if (!redoStack.length) return;
-  undoStack.push(JSON.stringify(proj)); proj = JSON.parse(redoStack.pop());
+  undoStack.push(JSON.stringify(proj)); proj = JSON.parse(redoStack.pop()); selSeg = null;
   if (sel && !findClip(sel)) sel = null;
   changed(); toast('Redone');
 }
@@ -424,18 +451,66 @@ function splitSel() {
   if (t <= c.start + MIN_CLIP || t >= c.start + c.dur - MIN_CLIP) { toast('Move the playhead inside the clip to split it'); return; }
   commit();
   const cut = t - c.start;
-  const b = { id: uid(), src: c.src, start: t, offset: c.offset + cut, dur: c.dur - cut, fi: 0, fic: 0, fo: c.fo || 0, foc: c.foc || 0 };
+  const b = { id: uid(), src: c.src, start: t, offset: c.offset + cut, dur: c.dur - cut, fi: 0, fic: 0, fo: c.fo || 0, foc: c.foc || 0, db: c.db || 0, marks: c.marks ? [...c.marks] : undefined };
   c.dur = cut; c.fo = 0; clampFades(c); clampFades(b); f.t.clips.push(b); sel = b.id;
   changed(); toast('Split');
 }
 function dupSel() {
   const f = sel && findClip(sel); if (!f) return;
   commit();
-  const { c } = f, b = { ...c, id: uid(), start: c.start + c.dur };
+  const { c } = f, b = { ...c, id: uid(), start: c.start + c.dur, marks: c.marks ? [...c.marks] : undefined };
   f.t.clips.push(b); sel = b.id;
   changed(); toast('Copied after the clip');
 }
+// ----- markers & sections -----
+function addMarker() {
+  const now = curTime(), inside = (c) => now > c.start + 0.01 && now < c.start + c.dur - 0.01;
+  let f = sel && findClip(sel); if (f && !inside(f.c)) f = null;
+  if (!f) {
+    const order = [...proj.tracks].sort((a, b) => (b.id === armed) - (a.id === armed));
+    for (const t of order) { const c = t.clips.find(inside); if (c) { f = { t, c }; break; } }
+  }
+  if (!f) { toast('Move the playhead over a clip to drop a marker'); return; }
+  const m = f.c.offset + (now - f.c.start);
+  if ((f.c.marks || []).some((x) => Math.abs(x - m) < 0.05)) { toast('There is already a marker here'); return; }
+  commit();
+  f.c.marks = [...(f.c.marks || []), m].sort((a, b) => a - b);
+  sel = f.c.id; armed = f.t.id;
+  changed(true);                             // no restart: you can tap Marker in time with the music
+  toast('Marker ' + clipMarks(f.c).length + ' on ' + (sources.get(f.c.src) || { name: 'clip' }).name);
+}
+function piecesWithout(c, a, b) {             // the clip minus the section a..b, as 0–2 clips
+  const out = [];
+  if (a > MIN_CLIP / 2) out.push({ ...c, dur: a, fo: 0, foc: 0, marks: c.marks ? [...c.marks] : undefined });
+  if (c.dur - b > MIN_CLIP / 2) out.push({ ...c, id: uid(), start: c.start + b, offset: c.offset + b, dur: c.dur - b, fi: 0, fic: 0, marks: c.marks ? [...c.marks] : undefined });
+  out.forEach(clampFades);
+  return out;
+}
+function segKeep() {                          // trim the clip down to the selected section
+  const s = activeSeg(); if (!s) return;
+  commit();
+  const { c, a, b } = s, full = c.dur;
+  c.start += a; c.offset += a; c.dur = b - a;
+  if (a > 0) { c.fi = 0; c.fic = 0; }          // fades only survive on edges that stayed the clip's edges
+  if (b < full - 1e-9) { c.fo = 0; c.foc = 0; }
+  clampFades(c);
+  selSeg = null; changed(); toast('Trimmed to the section · Undo to restore');
+}
+function segDelete(ripple) {                  // remove the section; ripple also pulls later clips on the track back
+  const s = activeSeg(); if (!s) return;
+  commit();
+  const { c, t, a, b } = s, len = b - a, cut = c.start + b;
+  const parts = piecesWithout(c, a, b);
+  if (ripple) {
+    for (const p of parts) if (p.start >= cut - 1e-6) p.start -= len;
+    for (const o of t.clips) if (o !== c && o.start >= cut - 1e-6) o.start = Math.max(0, o.start - len);
+  }
+  const i = t.clips.indexOf(c); t.clips.splice(i, 1, ...parts);
+  sel = parts.length ? parts[parts.length - 1].id : null; selSeg = null;
+  changed(); toast((ripple ? 'Ripple deleted ' : 'Deleted ') + len.toFixed(2) + ' s · Undo to restore');
+}
 function delSel() {
+  if (activeSeg()) { segDelete(false); return; }
   const f = sel && findClip(sel); if (!f) return;
   commit();
   f.t.clips = f.t.clips.filter((x) => x.id !== sel); sel = null;
@@ -684,6 +759,24 @@ function drawClip(c, t, x0, w, isSel) {
     g.fillStyle = '#fff'; g.save(); g.beginPath(); g.rect(x0 + 3 * DPR, ly - 14 * DPR, tw, 14 * DPR); g.clip();
     g.fillText(label, x0 + 7 * DPR, ly - 1 * DPR); g.restore();
   }
+  // markers: yellow dashed lines with a flag tab on the left edge
+  const marks = clipMarks(c);
+  if (marks.length) {
+    const seg = isSel && selSeg && selSeg.clip === c.id ? selSeg : null;
+    if (seg) {                               // selected section: bright band with a thick outline
+      const sy0 = yOf(c.start + seg.b), sy1 = yOf(c.start + seg.a);
+      g.fillStyle = 'rgba(255,212,0,.22)'; g.fillRect(x0, sy0, w, sy1 - sy0);
+      g.strokeStyle = '#ffd400'; g.lineWidth = 3 * DPR; g.strokeRect(x0 + 1.5 * DPR, sy0 + 1.5 * DPR, w - 3 * DPR, sy1 - sy0 - 3 * DPR);
+    }
+    g.save(); g.setLineDash([6 * DPR, 4 * DPR]); g.strokeStyle = '#ffd400'; g.lineWidth = 1.8 * DPR;
+    for (const r of marks) { const my = yOf(c.start + r); if (my < -10 || my > H + 10) continue; g.beginPath(); g.moveTo(x0, my); g.lineTo(x0 + w, my); g.stroke(); }
+    g.restore();
+    g.fillStyle = '#ffd400';
+    marks.forEach((r, i) => {
+      const my = yOf(c.start + r); if (my < -20 || my > H + 20) return;
+      g.beginPath(); g.moveTo(x0, my - 9 * DPR); g.lineTo(x0 + 16 * DPR, my); g.lineTo(x0, my + 9 * DPR); g.closePath(); g.fill();
+    });
+  }
   const lifted = drag && drag.lifted && drag.h && drag.h.c === c;
   if (lifted) {                              // picked up: bright fill, thick dashed outline
     g.fillStyle = t.color + '40'; roundRect(x0, yTop, w, yBot - yTop, 6 * DPR); g.fill();
@@ -786,6 +879,7 @@ function roundRect(x, y, w, h, r) {
 
 // ---------- touch on the road ----------
 const pts = new Map(); let drag = null, pinch = null, lastGainTap = { id: null, at: 0 };
+let lastMarkTap = { c: null, m: 0, at: 0 };
 const LIFT_MS = 380; let liftTimer = 0, liftHintShown = false;
 function hit(x, y) {                         // x,y in device px
   const lane = Math.floor(x / laneW()), t = proj.tracks[lane]; if (!t) return null;
@@ -807,6 +901,16 @@ function hit(x, y) {                         // x,y in device px
       }
     }
     if (best) return best;
+  }
+  {                                          // marker flags on the clip's left edge
+    const lw = laneW(), x0 = lane * lw + 4 * DPR;
+    if (x - x0 < 26 * DPR) {
+      let best = null, bd = 14 * DPR;
+      for (const c of t.clips) for (const r of clipMarks(c)) {
+        const d = Math.abs(y - yOf(c.start + r)); if (d < bd) { bd = d; best = { kind: 'mark', t, c, lane, m: c.offset + r }; }
+      }
+      if (best) return best;
+    }
   }
   const s = sel && findClip(sel);
   if (s && s.t === t) {                      // trim handles get a generous touch area
@@ -832,7 +936,7 @@ cv.addEventListener('pointerdown', (e) => {
   if (rec) return;
   const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * DPR, y = (e.clientY - r.top) * DPR;
   const h = hit(x, y);
-  drag = { h, x0: e.clientX, y0: e.clientY, moved: false, ph0: curTime(), wasPlaying: playing, lifted: false };
+  drag = { h, x0: e.clientX, y0: e.clientY, py: y, moved: false, ph0: curTime(), wasPlaying: playing, lifted: false };
   if (h && h.c) drag.orig = { ...h.c };
   // A plain drag always scrolls the song, even on top of a clip.
   // To move a clip, press and HOLD it until it lifts (buzz + glow), then drag.
@@ -865,12 +969,19 @@ cv.addEventListener('pointermove', (e) => {
     if (k === 'clip' && !drag.lifted) drag.h = { kind: 'empty', t: drag.h.t, lane: drag.h.lane };   // not held: scroll
     if (k === 'gain' && Math.abs(dy) > Math.abs(dx)) drag.h = { kind: 'empty', t: drag.h.t, lane: drag.h.lane };   // volume grips are sideways-only
     if (k === 'clip' && drag.lifted && drag.h.c.id !== sel) { sel = drag.h.c.id; refreshButtons(); }
-    if ((k === 'fade' || k === 'gain') && drag.h.kind !== 'empty') { commit(); sel = drag.h.c.id; drag.wasPlaying = false; }   // keeps playing; re-cued on release
+    if ((k === 'fade' || k === 'gain' || k === 'mark') && drag.h.kind !== 'empty') { commit(); sel = drag.h.c.id; drag.wasPlaying = false; }   // keeps playing; re-cued on release
     else if ((k === 'clip' && drag.lifted) || k === 'trimEnd' || k === 'trimStart') { commit(); if (playing) { ph = curTime(); playing = false; stopVoices(); } }
     else { if (playing) { ph = curTime(); playing = false; stopVoices(); } }
   }
+  if (drag.h && drag.h.kind !== 'empty' && drag.h.kind !== 'mark' && selSeg) { selSeg = null; refreshButtons(); }
   const k = drag.h ? drag.h.kind : 'empty', dt = -dy / pps, o = drag.orig;
-  if (k === 'gain') {
+  if (k === 'mark') {                         // slide a marker along its clip
+    const c = drag.h.c, lo = c.offset + 0.02, hi = c.offset + c.dur - 0.02;
+    const nm = Math.max(lo, Math.min(hi, drag.h.m + dt));
+    const ms = (c.marks || []).slice(), i = ms.findIndex((x) => Math.abs(x - (drag.h.cur ?? drag.h.m)) < 1e-6);
+    if (i >= 0) { ms[i] = nm; c.marks = ms; drag.h.cur = nm; }
+    selSeg = null;
+  } else if (k === 'gain') {
     // Pull the clip's side edge outward = louder, squeeze inward = quieter. ~0.2 dB per px, snaps to 0 dB.
     let db = (o.db || 0) + drag.h.side * dx * 0.2;
     db = Math.max(DB_MIN, Math.min(DB_MAX, db));
@@ -911,6 +1022,20 @@ function endPointer(e) {
   if (pinch) { if (pts.size < 2) pinch = null; drag = null; return; }
   if (!drag) return;
   const d = drag; drag = null;
+  if (d.h && d.h.kind === 'mark') {
+    const { c, t } = d.h; sel = c.id; armed = t.id;
+    if (!d.moved) {                          // double-tap a flag removes the marker
+      const now = Date.now();
+      if (lastMarkTap.c === c.id && Math.abs(lastMarkTap.m - d.h.m) < 1e-6 && now - lastMarkTap.at < 400) {
+        commit(); c.marks = (c.marks || []).filter((x) => Math.abs(x - d.h.m) > 1e-6); selSeg = null;
+        changed(true); toast('Marker removed · Undo brings it back');
+      } else { render(); refreshButtons(); toast('Drag the flag to move the marker · double-tap to remove it'); }
+      lastMarkTap = { c: c.id, m: d.h.m, at: now };
+      return;
+    }
+    changed(true);
+    return;
+  }
   if (d.h && d.h.kind === 'gain') {
     const { c, t } = d.h; sel = c.id; armed = t.id;
     if (!d.moved) {                          // double-tap a grip resets to 0 dB
@@ -941,7 +1066,15 @@ function endPointer(e) {
   if (!d.moved) {                            // a tap
     const k = d.h && d.h.kind;
     if (k === 'clip' && !d.lifted && !liftHintShown) { liftHintShown = true; setTimeout(() => toast('Drag scrolls the song · hold a clip to move it'), 10); }
+    const prevSel = sel, prevSeg = selSeg;
     sel = (k === 'clip' || k === 'trimEnd' || k === 'trimStart') ? d.h.c.id : null;
+    selSeg = null;
+    if (k === 'clip' && clipMarks(d.h.c).length) {
+      const seg = segmentAt(d.h.c, tOf(d.py) - d.h.c.start);
+      const same = prevSel === d.h.c.id && prevSeg && prevSeg.clip === seg.clip && Math.abs(prevSeg.a - seg.a) < 1e-6 && Math.abs(prevSeg.b - seg.b) < 1e-6;
+      if (!same) selSeg = seg;               // second tap on the same section selects the whole clip
+      toast(same ? 'Whole clip selected' : 'Section selected: ' + (seg.b - seg.a).toFixed(2) + ' s · tap again for the whole clip');
+    }
     if (d.h && d.h.t) armed = d.h.t.id;
     render(); renderHeads(); refreshButtons();
     return;
@@ -1061,12 +1194,18 @@ $('play').onclick = () => { if (rec) { stopRec(); return; } playing ? pause() : 
 $('rec').onclick = () => rec ? stopRec() : startRec();
 $('home').onclick = () => { ph = 0; startPh = 0; if (playing) play(); render(); updateLcd(); };
 $('undo').onclick = undo; $('redo').onclick = redo;
+$('mark').onclick = addMarker;
+$('segKeep').onclick = segKeep; $('segDel').onclick = () => segDelete(false); $('segRipple').onclick = () => segDelete(true);
 $('split').onclick = splitSel; $('dup').onclick = dupSel; $('del').onclick = delSel;
 function refreshButtons() {
   $('playTxt').textContent = playing ? (rec ? 'Stop' : 'Pause') : 'Play';
   $('playIco').innerHTML = playing ? (rec ? '<path d="M6 6h12v12H6z"/>' : '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>') : '<path d="M7 4v16l13-8z"/>';
   const has = !!(sel && findClip(sel));
   ['split', 'dup', 'del'].forEach((id) => $(id).disabled = !has || !!rec);
+  $('mark').disabled = !proj.tracks.some((t) => t.clips.length) || !!rec;
+  const seg = !rec && activeSeg();
+  $('segBar').hidden = !seg;
+  $('del').textContent = seg ? 'Del part' : 'Delete';
   $('undo').disabled = !undoStack.length || !!rec; $('redo').disabled = !redoStack.length || !!rec;
 }
 const fmt = (t) => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + s.toFixed(1).padStart(4, '0'); };

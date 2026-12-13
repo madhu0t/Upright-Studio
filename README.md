@@ -11,6 +11,12 @@ flows down onto it, and each track is a vertical lane.
 - Record from the mic onto the selected track while the other tracks play
 - Clip editing: move (drag along the lane, or sideways to another track), trim either end, split at the playhead, copy, delete
 - Undo and redo, pinch to zoom
+- Markers: tap **Marker** to drop one on the clip under the playhead (works while playing, so you can tap along with
+  the music). Markers are yellow dashed lines with a flag on the clip's left edge: drag the flag to move it,
+  double-tap the flag to remove it. Markers stay with the audio when the clip is moved, trimmed, split or copied.
+- Sections: tap between two markers to select that section (yellow band); tap it again to select the whole clip.
+  A yellow bar appears with **Keep only** (trim the clip to the section), **Delete** (leave a gap) and
+  **Ripple del** (remove it and pull everything later on that track back). Undo restores any of them.
 - Navigation vs. moving: a plain drag ALWAYS scrolls the song, even on top of a clip.
   To move a clip, press and hold it until it lifts (short buzz, dashed glowing outline, "Moving clip" label), then drag
   up/down in time or sideways to another track. Let go to drop it.
