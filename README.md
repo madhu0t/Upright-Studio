@@ -14,9 +14,13 @@ flows down onto it, and each track is a vertical lane.
 - Fades on every clip, shaped by hand: each clip has two round handles on its right edge
   (fade-in near the start, fade-out near the end)
   - Tap a handle to add a 0.5 s fade
-  - Drag up/down to set the length, and sideways in the same motion to bend the curve:
-    right = fuller, left = thinner, the middle snaps to linear
+  - The handles sit on the clip's centre line. Drag up/down to set the length, and sideways in the same
+    motion to bend the curve: right = fuller (bulges out), left = thinner (bulges in), the middle snaps to linear
   - A live label shows the curve (ease in, linear, ease out) and the length; playback and export follow the curve
+- Volume
+  - Track volume: drag sideways on the bar under M/S in each track header (0–150 %, the line marks 100 %); double-tap resets
+  - Clip volume: select a clip, then drag one of its side edges (the small grips) outward for louder or inward for quieter
+    (−∞ to +12 dB, snaps to 0 dB); double-tap a grip to reset. The waveform width follows the volume
 - Saves the project on the phone automatically
 - Exports the mix as a WAV to Downloads › Upright Studio
 

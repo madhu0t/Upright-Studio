@@ -35,6 +35,11 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
 .head .ms{display:flex;gap:4px}
 .head .ms button{flex:1;min-height:30px;padding:0;font-size:13px;font-weight:600}
 .head .ms button.mute.on{background:#e0a100;border-color:#e0a100;color:#1b1c1f}
+.head .vol{position:relative;height:28px;border-radius:8px;border:1px solid var(--line);background:var(--bg);overflow:hidden;touch-action:none;cursor:ew-resize}
+.head .vol .fill{position:absolute;left:0;top:0;bottom:0;background:var(--tc,var(--sig));opacity:.45}
+.head .vol .unity{position:absolute;top:3px;bottom:3px;width:2px;background:var(--ink2);opacity:.6;left:66.6%}
+.head .vol span{position:relative;display:flex;height:100%;align-items:center;justify-content:center;font:13px "Share Tech Mono",monospace;color:var(--ink)}
+.head .vol:focus-visible{outline:3px solid var(--sig);outline-offset:1px}
 
 .road{flex:1;position:relative;background:var(--road)}
 #cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
@@ -146,6 +151,10 @@ function fadeGainAt(c, rel) {                // 0..1 from the fades, rel = secon
   if (fo > 0 && toEnd < fo) gn *= fadeShape(toEnd / fo, c.foc);
   return gn;
 }
+// Clip volume in dB (c.db, default 0). -40 dB and below counts as silent.
+const DB_MIN = -40, DB_MAX = 12;
+function clipGain(c) { const d = c.db || 0; return d <= DB_MIN ? 0 : Math.pow(10, d / 20); }
+function fmtDb(d) { d = d || 0; return d <= DB_MIN ? '−∞ dB' : (d > 0 ? '+' : d < 0 ? '−' : '') + Math.abs(d).toFixed(1) + ' dB'; }
 function clampFades(c) {
   c.fi = Math.max(0, Math.min(c.fi || 0, c.dur));
   c.fo = Math.max(0, Math.min(c.fo || 0, c.dur - c.fi));
@@ -166,11 +175,12 @@ function envelope(param, c, skip, when) {
   }
   if (!fo) rels.push(c.dur - A);
   rels.sort((a, b) => a - b);
+  const G = clipGain(c);
   param.setValueAtTime(0, when);
   let last = skip;
   for (const r of rels) {
     if (r <= last + 1e-5 || r >= c.dur - 1e-6) continue;
-    param.linearRampToValueAtTime(fadeGainAt(c, r), when + (r - skip));
+    param.linearRampToValueAtTime(fadeGainAt(c, r) * G, when + (r - skip));
     last = r;
   }
   param.linearRampToValueAtTime(0, when + (c.dur - skip));
@@ -572,13 +582,12 @@ function drawClip(c, t, x0, w, isSel) {
     let i0 = Math.floor(st * PEAK_RATE), i1 = Math.max(i0 + 1, Math.floor((st + dpp) * PEAK_RATE)), m = 0;
     if (i1 - i0 > 64) i1 = i0 + 64;
     for (let k = i0; k < i1 && k < p.length; k++) if (p[k] > m) m = p[k];
-    const hw = Math.max(DPR * 0.5, m * half * fadeGainAt(c, tt - c.start));
+    const hw = Math.max(DPR * 0.5, Math.min(half, m * half * fadeGainAt(c, tt - c.start) * clipGain(c)));
     g.fillRect(mid - hw, y, hw * 2, 1);
   }
-  drawFades(c, t, x0, w, yTop, yBot);
   // name at the clip's start (bottom)
   g.font = `600 ${11 * DPR}px "Barlow Condensed", sans-serif`; g.textBaseline = 'bottom';
-  const label = s.name;
+  const label = (c.db ? fmtDb(c.db) + ' · ' : '') + s.name;
   const ly = Math.min(H - 2 * DPR, yBot - 3 * DPR);
   if (yBot - yTop > 16 * DPR) {
     g.fillStyle = 'rgba(0,0,0,.45)'; const tw = Math.min(w - 8 * DPR, g.measureText(label).width + 8 * DPR);
@@ -593,14 +602,19 @@ function drawClip(c, t, x0, w, isSel) {
     const hw = Math.min(w * 0.5, 56 * DPR);
     roundRect(mid - hw / 2, yTop - 5 * DPR, hw, 10 * DPR, 5 * DPR); g.fill();
     roundRect(mid - hw / 2, yBot - 5 * DPR, hw, 10 * DPR, 5 * DPR); g.fill();
+    // volume grips on both side edges: squeeze in = quieter, pull out = louder
+    const gy = Math.max(yTop, Math.min(yBot, (Math.max(0, yTop) + Math.min(H, yBot)) / 2)), gh = Math.min(28 * DPR, (yBot - yTop) * 0.4);
+    roundRect(x0 + 1 * DPR, gy - gh / 2, 4 * DPR, gh, 2 * DPR); g.fill();
+    roundRect(x0 + w - 5 * DPR, gy - gh / 2, 4 * DPR, gh, 2 * DPR); g.fill();
   }
+  drawFades(c, t, x0, w, yTop, yBot);
 }
 // Fade handles: round buttons on the clip's right edge. Fade-in sits near the start (bottom),
 // fade-out near the end (top), each at the point where its fade reaches full volume.
 const FADE_R = () => 9 * DPR;
-function fadeHandleX(x0, w) { return x0 + w - 14 * DPR; }
+function fadeHandleX(x0, w) { return x0 + w / 2; }   // centred: room to drag left AND right
 function fadeHandleY(c, isIn) {
-  return isIn ? yOf(c.start + (c.fi || 0)) - FADE_R() * 1.4 : yOf(c.start + c.dur - (c.fo || 0)) + FADE_R() * 1.4;
+  return isIn ? yOf(c.start + (c.fi || 0)) - FADE_R() * 2.4 : yOf(c.start + c.dur - (c.fo || 0)) + FADE_R() * 2.4;
 }
 function drawFades(c, t, x0, w, yTop, yBot) {
   const dark = matchMedia('(prefers-color-scheme: dark)').matches;
@@ -622,7 +636,7 @@ function drawFades(c, t, x0, w, yTop, yBot) {
         g.stroke();
       }
     }
-    if (yBot - yTop < FADE_R() * 5) continue;  // clip too short on screen for handles
+    if (yBot - yTop < FADE_R() * 7) continue;  // clip too short on screen for handles
     const hx = fadeHandleX(x0, w), hy = fadeHandleY(c, isIn), R = FADE_R();
     if (hy < -R || hy > H + R) continue;
     g.beginPath(); g.arc(hx, hy, R, 0, Math.PI * 2);
@@ -635,15 +649,22 @@ function drawFades(c, t, x0, w, yTop, yBot) {
     g.closePath(); g.fillStyle = on ? '#fff' : t.color; g.fill();
   }
 }
-function drawFadeLabel() {                    // live readout while shaping a fade
-  if (!(drag && drag.moved && drag.h && drag.h.kind === 'fade')) return;
+function drawFadeLabel() {                    // live readout while shaping a fade or the clip volume
+  if (!(drag && drag.moved && drag.h && (drag.h.kind === 'fade' || drag.h.kind === 'gain'))) return;
   const { c, isIn, lane } = drag.h;
-  const len = isIn ? (c.fi || 0) : (c.fo || 0), bend = isIn ? c.fic : c.foc;
-  const text = (isIn ? 'Fade in · ' : 'Fade out · ') + curveName(bend, isIn) + ' · ' + len.toFixed(2) + 's';
+  let text, anchorY;
+  if (drag.h.kind === 'gain') {
+    text = 'Clip volume · ' + fmtDb(c.db);
+    anchorY = (Math.max(0, yOf(c.start + c.dur)) + Math.min(H, yOf(c.start))) / 2;
+  } else {
+    const len = isIn ? (c.fi || 0) : (c.fo || 0), bend = isIn ? c.fic : c.foc;
+    text = (isIn ? 'Fade in · ' : 'Fade out · ') + curveName(bend, isIn) + ' · ' + len.toFixed(2) + 's';
+    anchorY = fadeHandleY(c, isIn);
+  }
   g.font = `600 ${12 * DPR}px Barlow, sans-serif`; g.textBaseline = 'middle'; g.textAlign = 'center';
   const tw = g.measureText(text).width + 20 * DPR, th = 26 * DPR;
   const lw = laneW(), bx = Math.max(4 * DPR, Math.min(W - tw - 4 * DPR, (lane + 0.5) * lw - tw / 2));
-  const by = Math.max(4 * DPR, Math.min(H - th - 4 * DPR, fadeHandleY(c, isIn) - 58 * DPR));
+  const by = Math.max(4 * DPR, Math.min(H - th - 4 * DPR, anchorY - 58 * DPR));
   g.fillStyle = drag.h.t.color; roundRect(bx, by, tw, th, th / 2); g.fill();
   g.fillStyle = '#fff'; g.fillText(text, bx + tw / 2, by + th / 2);
   g.textAlign = 'left';
@@ -665,17 +686,24 @@ function roundRect(x, y, w, h, r) {
 }
 
 // ---------- touch on the road ----------
-const pts = new Map(); let drag = null, pinch = null;
+const pts = new Map(); let drag = null, pinch = null, lastGainTap = { id: null, at: 0 };
 function hit(x, y) {                         // x,y in device px
   const lane = Math.floor(x / laneW()), t = proj.tracks[lane]; if (!t) return null;
   {                                          // fade handles win over everything else near them
     const lw = laneW(), x0 = lane * lw + 4 * DPR, w = lw - 8 * DPR, hx = fadeHandleX(x0, w), HR = 20 * DPR;
     let best = null, bd = HR;
     for (const c of t.clips) {
-      if (yOf(c.start) - yOf(c.start + c.dur) < FADE_R() * 5) continue;
+      if (yOf(c.start) - yOf(c.start + c.dur) < FADE_R() * 7) continue;
       for (const isIn of [true, false]) {
         const d = Math.hypot(x - hx, y - fadeHandleY(c, isIn));
         if (d < bd) { bd = d; best = { kind: 'fade', t, c, lane, isIn }; }
+      }
+    }
+    if (best) {
+      const sc = sel && findClip(sel);
+      if (sc && sc.t === t) {
+        const e = Math.min(Math.abs(y - yOf(sc.c.start + sc.c.dur)), Math.abs(y - yOf(sc.c.start)));
+        if (e < bd) best = null;
       }
     }
     if (best) return best;
@@ -685,6 +713,9 @@ function hit(x, y) {                         // x,y in device px
     const yTop = yOf(s.c.start + s.c.dur), yBot = yOf(s.c.start), R = 22 * DPR;
     if (Math.abs(y - yTop) < R) return { kind: 'trimEnd', t, c: s.c, lane };
     if (Math.abs(y - yBot) < R) return { kind: 'trimStart', t, c: s.c, lane };
+    const lw = laneW(), x0 = lane * lw + 4 * DPR, w = lw - 8 * DPR, Z = Math.min(18 * DPR, w * 0.24), tt0 = tOf(y);
+    if (tt0 >= s.c.start && tt0 <= s.c.start + s.c.dur && (x - x0 < Z || x0 + w - x < Z))
+      return { kind: 'gain', t, c: s.c, lane, side: x - x0 < Z ? -1 : 1 };
   }
   const tt = tOf(y);
   for (let i = t.clips.length - 1; i >= 0; i--) { const c = t.clips[i]; if (tt >= c.start && tt <= c.start + c.dur) return { kind: 'clip', t, c, lane }; }
@@ -718,18 +749,24 @@ cv.addEventListener('pointermove', (e) => {
     drag.moved = true;
     const k = drag.h && drag.h.kind;
     if (k === 'clip' && drag.h.c.id !== sel) { sel = drag.h.c.id; refreshButtons(); }
-    if (k === 'fade') { commit(); sel = drag.h.c.id; drag.wasPlaying = false; }   // keeps playing; re-cued on release
+    if (k === 'fade' || k === 'gain') { commit(); sel = drag.h.c.id; drag.wasPlaying = false; }   // keeps playing; re-cued on release
     else if (k === 'clip' || k === 'trimEnd' || k === 'trimStart') { commit(); if (playing) { ph = curTime(); playing = false; stopVoices(); } }
     else { if (playing) { ph = curTime(); playing = false; stopVoices(); } }
   }
   const k = drag.h ? drag.h.kind : 'empty', dt = -dy / pps, o = drag.orig;
-  if (k === 'fade') {
+  if (k === 'gain') {
+    // Pull the clip's side edge outward = louder, squeeze inward = quieter. ~0.2 dB per px, snaps to 0 dB.
+    let db = (o.db || 0) + drag.h.side * dx * 0.2;
+    db = Math.max(DB_MIN, Math.min(DB_MAX, db));
+    if (Math.abs(db) < 0.6) db = 0;
+    drag.h.c.db = Math.round(db * 10) / 10;
+  } else if (k === 'fade') {
     // Up/down sets the length; left/right bends the curve (right = fuller, left = thinner, snaps to linear).
     const c = drag.h.c, isIn = drag.h.isIn;
     const len0 = isIn ? (o.fi || 0) : (o.fo || 0), b0 = isIn ? (o.fic || 0) : (o.foc || 0);
     const maxLen = Math.max(0, c.dur - (isIn ? (c.fo || 0) : (c.fi || 0)));
     const len = Math.max(0, Math.min(maxLen, isIn ? len0 + dt : len0 - dt));
-    let bend = Math.max(-1, Math.min(1, b0 + dx / Math.max(90, laneW() / DPR)));
+    let bend = Math.max(-1, Math.min(1, b0 + dx / 70));
     if (Math.abs(bend) < 0.1) bend = 0;
     if (isIn) { c.fi = len; c.fic = bend; } else { c.fo = len; c.foc = bend; }
   } else if (k === 'clip') {
@@ -757,6 +794,18 @@ function endPointer(e) {
   if (pinch) { if (pts.size < 2) pinch = null; drag = null; return; }
   if (!drag) return;
   const d = drag; drag = null;
+  if (d.h && d.h.kind === 'gain') {
+    const { c, t } = d.h; sel = c.id; armed = t.id;
+    if (!d.moved) {                          // double-tap a grip resets to 0 dB
+      const now = Date.now();
+      if (lastGainTap.id === c.id && now - lastGainTap.at < 400 && c.db) { commit(); c.db = 0; changed(); toast('Clip volume reset to 0 dB'); }
+      else { render(); toast('Drag the side edge: out = louder, in = quieter. Double-tap to reset.'); }
+      lastGainTap = { id: c.id, at: now };
+      return;
+    }
+    changed();
+    return;
+  }
   if (d.h && d.h.kind === 'fade') {
     const { c, isIn, t } = d.h; sel = c.id; armed = t.id;
     if (!d.moved) {                          // tap: add a 0.5 s starter fade if there isn't one
@@ -804,7 +853,41 @@ function renderHeads() {
     m.onclick = () => { t.mute = !t.mute; updateMix(); save(); renderHeads(); };
     const s = document.createElement('button'); s.textContent = 'S'; s.className = t.solo ? 'on' : ''; s.setAttribute('aria-pressed', t.solo); s.setAttribute('aria-label', 'Solo ' + t.name);
     s.onclick = () => { t.solo = !t.solo; updateMix(); save(); renderHeads(); };
-    ms.append(m, s); d.append(nm, ms); el.appendChild(d);
+    ms.append(m, s);
+    // Track volume: drag sideways on the bar (0–150 %, line marks 100 %). Double-tap resets.
+    const v = document.createElement('div'); v.className = 'vol'; v.tabIndex = 0;
+    v.setAttribute('role', 'slider'); v.setAttribute('aria-label', 'Volume ' + t.name);
+    v.setAttribute('aria-valuemin', 0); v.setAttribute('aria-valuemax', 150);
+    v.style.setProperty('--tc', t.color);
+    v.innerHTML = '<div class="fill"></div><div class="unity"></div><span></span>';
+    const show = () => {
+      const pct = Math.round(t.vol * 100);
+      v.firstChild.style.width = Math.min(100, t.vol / 1.5 * 100) + '%';
+      v.lastChild.textContent = pct + '%'; v.setAttribute('aria-valuenow', pct);
+    };
+    show();
+    let vd = null, lastTap = 0;
+    v.addEventListener('pointerdown', (e) => { v.setPointerCapture(e.pointerId); vd = { x: e.clientX, v0: t.vol, moved: false }; });
+    v.addEventListener('pointermove', (e) => {
+      if (!vd) return;
+      const dx = e.clientX - vd.x;
+      if (!vd.moved && Math.abs(dx) < 4) return;
+      vd.moved = true;
+      let nv = Math.max(0, Math.min(1.5, vd.v0 + dx / Math.max(60, v.clientWidth) * 1.5));
+      if (Math.abs(nv - 1) < 0.03) nv = 1;             // gentle snap at 100 %
+      t.vol = nv; updateMix(); show();
+    });
+    const up = () => {
+      if (!vd) return;
+      if (!vd.moved) { const now = Date.now(); if (now - lastTap < 400) { t.vol = 1; updateMix(); show(); } lastTap = now; }
+      vd = null; save();
+    };
+    v.addEventListener('pointerup', up); v.addEventListener('pointercancel', up);
+    v.addEventListener('keydown', (e) => {
+      const st = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 0.05 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -0.05 : 0;
+      if (!st) return; e.preventDefault(); t.vol = Math.max(0, Math.min(1.5, t.vol + st)); updateMix(); show(); save();
+    });
+    d.append(nm, ms, v); el.appendChild(d);
   });
   $('addTrack').disabled = proj.tracks.length >= MAX_TRACKS;
 }
