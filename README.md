@@ -42,6 +42,7 @@ flows down onto it, and each track is a vertical lane.
   - Tap inside the lane to drop a point exactly where you tap (left = quiet / L, right = loud / R; snaps to 100 % and centre).
     Drag a point: up/down = time, sideways = level. Drag the ◆ between two points sideways to curve that stretch.
     Double-tap a point to delete it, a ◆ to straighten it. A live label shows the value.
+  - Lines are edited with the song stopped: turning Auto on pauses playback, and while playing the lines just play back.
   - Plain drags still scroll. Outside Auto mode every line stays visible (faint) but can't be touched.
   - Playback, WAV/MP3 export and project files all include the lines; the waveform width follows the volume lines.
 - Song tempo and track key

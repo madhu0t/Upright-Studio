@@ -315,8 +315,8 @@ function schedParam(param, pts, def, x0, x1, when0, T, map = (v) => v) {   // li
   for (const x of autoTimes(pts, x0, x1)) param.linearRampToValueAtTime(map(autoVal(pts, x, def)), when0 + (x - x0) / T);
 }
 // the line being edited in Auto mode
-function autoTarget() {
-  if (!autoMode) return null;
+function autoTarget() {                       // editable only while stopped (and not recording)
+  if (!autoMode || playing || rec) return null;
   if (autoScope === 'clip') {
     const f = sel && findClip(sel); if (!f) return null;
     return { scope: 'clip', t: f.t, c: f.c, lane: proj.tracks.indexOf(f.t) };
@@ -1108,7 +1108,7 @@ function roundRect(x, y, w, h, r) {
 
 // ---------- touch on the road ----------
 const pts = new Map(); let drag = null, pinch = null, lastGainTap = { id: null, at: 0 };
-let lastMarkTap = { c: null, m: 0, at: 0 }, lastAutoTap = { k: null, i: -1, at: 0 };
+let lastMarkTap = { c: null, m: 0, at: 0 }, lastAutoTap = { k: null, i: -1, at: 0 }, lastAutoPlayHint = 0;
 const LIFT_MS = 380; let liftTimer = 0, liftHintShown = false;
 function hit(x, y) {                         // x,y in device px
   const lane = Math.floor(x / laneW()), t = proj.tracks[lane]; if (!t) return null;
@@ -1184,6 +1184,7 @@ cv.addEventListener('pointerdown', (e) => {
   if (rec) return;
   const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * DPR, y = (e.clientY - r.top) * DPR;
   const h = hit(x, y);
+  if (autoMode && playing && Date.now() - lastAutoPlayHint > 4000) { lastAutoPlayHint = Date.now(); toast('Pause to edit automation · the lines play back as drawn'); }
   drag = { h, x0: e.clientX, y0: e.clientY, px: x, py: y, moved: false, ph0: curTime(), wasPlaying: playing, lifted: false };
   if (h && h.c) drag.orig = { ...h.c };
   // A plain drag always scrolls the song, even on top of a clip.
@@ -1529,6 +1530,8 @@ function autoHint() {
 }
 $('autoBtn').onclick = () => {
   autoMode = !autoMode; selSeg = null;
+  if (autoMode && rec) { autoMode = false; toast('Stop recording first'); return; }
+  if (autoMode && playing) pause();           // automation is edited with the song stopped
   if (autoMode) autoHint();
   refreshButtons(); render();
 };
