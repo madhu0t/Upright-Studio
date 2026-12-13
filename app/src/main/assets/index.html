@@ -80,6 +80,10 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
 .sheet input[type=text]{font:16px Barlow,sans-serif;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--bg);color:var(--ink);width:100%}
 .sheet .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .sheet .step{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) 1.4fr repeat(2,minmax(0,1fr));gap:6px;align-items:center}
+.sheet select{font:16px Barlow,sans-serif;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--bg);color:var(--ink);width:100%}
+#tsDuckCtl{display:grid;gap:10px}
+#tsDuckCtl[hidden]{display:none}
+#tsDuckBake{background:#ff6a00;border-color:#ff6a00;color:#2a1000;font-weight:600}
 .sheet .step output{font:20px "Share Tech Mono",monospace;text-align:center}
 .danger{color:var(--rec)}
 .hint{color:var(--ink2);font-size:13px;margin:0}
@@ -143,6 +147,19 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
     <div class="lbl"><span>Key (semitones, tempo unchanged)</span><span id="tsKeyName"></span></div>
     <div class="step"><button id="tsKeyDn2" aria-label="Down a whole tone">−2</button><button id="tsKeyDn" aria-label="Down a semitone">−1</button><output id="tsKeyV">0</output><button id="tsKeyUp" aria-label="Up a semitone">+1</button><button id="tsKeyUp2" aria-label="Up a whole tone">+2</button></div>
     <button id="tsKeyReset">Original key</button>
+    <div class="lbl"><span>Duck under (sidechain)</span><span id="tsDuckV">Off</span></div>
+    <select id="tsDuckSrc" aria-label="Track whose sound pushes this track down"></select>
+    <div id="tsDuckCtl" hidden>
+      <div class="lbl"><span>Amount (how far it dips)</span><span id="tsDuckAmtV"></span></div>
+      <input type="range" id="tsDuckAmt" min="1" max="30" value="8" aria-label="Duck amount in dB">
+      <div class="lbl"><span>Threshold (how loud the trigger must be)</span><span id="tsDuckThrV"></span></div>
+      <input type="range" id="tsDuckThr" min="-60" max="0" value="-30" aria-label="Duck threshold in dB">
+      <div class="lbl"><span>Attack (how fast it dips)</span><span id="tsDuckAttV"></span></div>
+      <input type="range" id="tsDuckAtt" min="1" max="200" value="10" aria-label="Duck attack in milliseconds">
+      <div class="lbl"><span>Release (how fast it comes back)</span><span id="tsDuckRelV"></span></div>
+      <input type="range" id="tsDuckRel" min="20" max="1500" value="250" aria-label="Duck release in milliseconds">
+      <button id="tsDuckBake">Bake to line (editable volume points)</button>
+    </div>
     <div class="row2"><button id="tsArm">Record here</button><button id="tsDel" class="danger">Delete track</button></div>
     <button id="tsClose">Done</button>
   </div>
@@ -344,6 +361,71 @@ function xToVal(lane, p, x) {
   return Math.round(v * 1000) / 1000;
 }
 
+// ---------- ducking (sidechain) ----------
+// t.duck = { src: trigger track id, amt: dB dip, thr: dB threshold, att: ms, rel: ms }.
+// The trigger's loudness (from its waveform peaks, clip/track volume, fades and lines) drives a volume curve on this
+// track: an envelope follower, like FL Studio's Peak Controller. Deterministic, so playback and export match.
+const DUCK_RES = 100;                        // curve points per second
+const duckCache = new Map();
+function duckCurve(t) {
+  const d = t.duck; if (!d) return null;
+  const tr = proj.tracks.find((x) => x.id === d.src); if (!tr || tr === t) return null;
+  const end = projectEnd() + 1;
+  const sig = JSON.stringify([d, tr.clips, tr.vol, tr.auto || null, end]);
+  const hit = duckCache.get(t.id); if (hit && hit.sig === sig) return hit.curve;
+  const n = Math.max(2, Math.ceil(end * DUCK_RES)), lev = new Float32Array(n);
+  for (const c of tr.clips) {
+    const src = sources.get(c.src); if (!src) continue;
+    const pk = src.peaks, G = clipGain(c), cl = lineOf(c, 'vol');
+    const i0 = Math.max(0, Math.floor(c.start * DUCK_RES)), i1 = Math.min(n, Math.ceil((c.start + c.dur) * DUCK_RES));
+    for (let i = i0; i < i1; i++) {
+      const rel = i / DUCK_RES - c.start; if (rel < 0 || rel >= c.dur) continue;
+      const st = c.offset + rel, k0 = Math.floor(st * PEAK_RATE), k1 = Math.max(k0 + 1, Math.floor((st + 1 / DUCK_RES) * PEAK_RATE));
+      let m = 0; for (let k = k0; k < k1 && k < pk.length; k++) if (pk[k] > m) m = pk[k];
+      lev[i] += m * G * fadeGainAt(c, rel) * (cl ? autoVal(cl, st, 1) : 1);
+    }
+  }
+  const tvl = lineOf(tr, 'vol'), amt = -Math.abs(d.amt), thr = d.thr;
+  const ca = Math.exp(-1 / (DUCK_RES * Math.max(0.001, d.att / 1000))), cr = Math.exp(-1 / (DUCK_RES * Math.max(0.001, d.rel / 1000)));
+  const curve = new Float32Array(n); let red = 0;
+  for (let i = 0; i < n; i++) {
+    const L = lev[i] * tr.vol * (tvl ? autoVal(tvl, i / DUCK_RES, 1) : 1);
+    const db = L > 1e-6 ? 20 * Math.log10(L) : -120;
+    const target = amt * Math.max(0, Math.min(1, (db - thr) / 6));   // full dip 6 dB above the threshold (soft knee)
+    red = target + (red - target) * (target < red ? ca : cr);        // dipping = attack, recovering = release
+    curve[i] = Math.pow(10, red / 20);
+  }
+  duckCache.set(t.id, { sig, curve });
+  return curve;
+}
+function duckAt(t, tau) { const c = t.duck ? duckCurve(t) : null; if (!c) return 1; const i = Math.round(tau * DUCK_RES); return i < 0 ? 1 : i >= c.length ? c[c.length - 1] : c[i]; }
+function simplifyLine(pts, tol) {             // Ramer–Douglas–Peucker, iterative
+  const n = pts.length; if (n < 3) return pts.slice();
+  const keep = new Uint8Array(n); keep[0] = keep[n - 1] = 1;
+  const stack = [[0, n - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop(); let md = -1, mi = -1;
+    const [x1, y1] = pts[a], [x2, y2] = pts[b];
+    for (let i = a + 1; i < b; i++) {
+      const f = (pts[i][0] - x1) / ((x2 - x1) || 1), d = Math.abs(pts[i][1] - (y1 + (y2 - y1) * f));
+      if (d > md) { md = d; mi = i; }
+    }
+    if (md > tol) { keep[mi] = 1; stack.push([a, mi], [mi, b]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+function bakeDuck(t) {                        // turn the ducking into editable points on the track's volume line
+  const dc = duckCurve(t); if (!dc) return 0;
+  commit();
+  const ex = lineOf(t, 'vol'), raw = [];
+  for (let i = 0; i < dc.length; i++) { const tau = i / DUCK_RES; raw.push([tau, dc[i] * (ex ? autoVal(ex, tau, 1) : 1)]); }
+  const simp = simplifyLine(raw, 0.012).map((p) => [Math.round(p[0] * 1000) / 1000, Math.max(0, Math.min(1.5, Math.round(p[1] * 1000) / 1000)), 0]);
+  t.auto = { ...(t.auto || {}), vol: simp };
+  t.duck = null; duckCache.delete(t.id);
+  changed();
+  return simp.length;
+}
+
 // ---------- markers ----------
 // c.marks holds marker positions in SOURCE time (seconds into the audio file), so they stay put when the clip is moved or trimmed.
 function clipMarks(c) {                       // visible markers, as seconds from the clip's start, sorted
@@ -464,6 +546,14 @@ function scheduleClips(ac, from, when0, getDest) {
   const out = [], T = songTempo();
   for (const t of proj.tracks) {
     let dest = getDest(t); const stretched = needsStretch(t);
+    const dcv = duckCurve(t);
+    if (dcv) {                                 // sidechain ducking: one gain curve for this playback
+      const dg = new GainNode(ac, { gain: 1 }); dg.connect(dest);
+      const i0 = Math.min(dcv.length - 2, Math.max(0, Math.floor(from * DUCK_RES)));
+      const seg = dcv.slice(i0);
+      dg.gain.setValueCurveAtTime(seg, when0, Math.max(0.02, (seg.length / DUCK_RES) / T));
+      dest = dg; out.push({ stop() { try { dg.disconnect(); } catch (e) {} } });
+    }
     const tv = lineOf(t, 'vol'), tp = lineOf(t, 'pan');
     if (tv || tp) {                            // track lines: an extra gain + panner for this playback
       const ag = new GainNode(ac, { gain: 1 }), ap = new StereoPannerNode(ac, { pan: 0 });
@@ -917,7 +1007,7 @@ function drawClip(c, t, x0, w, isSel) {
     let i0 = Math.floor(st * PEAK_RATE), i1 = Math.max(i0 + 1, Math.floor((st + dpp) * PEAK_RATE)), m = 0;
     if (i1 - i0 > 64) i1 = i0 + 64;
     for (let k = i0; k < i1 && k < p.length; k++) if (p[k] > m) m = p[k];
-    const lv = (lineOf(c, 'vol') ? autoVal(c.auto.vol, st, 1) : 1) * (lineOf(t, 'vol') ? autoVal(t.auto.vol, tt, 1) : 1);
+    const lv = (lineOf(c, 'vol') ? autoVal(c.auto.vol, st, 1) : 1) * (lineOf(t, 'vol') ? autoVal(t.auto.vol, tt, 1) : 1) * (t.duck ? duckAt(t, tt) : 1);
     const hw = Math.max(DPR * 0.5, Math.min(half, m * half * fadeGainAt(c, tt - c.start) * clipGain(c) * lv));
     g.fillRect(mid - hw, y, hw * 2, 1);
   }
@@ -1402,7 +1492,7 @@ function renderHeads() {
   proj.tracks.forEach((t) => {
     const d = document.createElement('div'); d.className = 'head' + (t.id === armed ? ' armed' : '');
     const nm = document.createElement('button'); nm.className = 'nm';
-    nm.innerHTML = '<i></i><span></span>'; nm.firstChild.style.background = t.color; nm.lastChild.textContent = t.name + (t.semi ? ' ' + (t.semi > 0 ? '▲' : '▼') + Math.abs(t.semi) : '');
+    nm.innerHTML = '<i></i><span></span>'; nm.firstChild.style.background = t.color; nm.lastChild.textContent = t.name + (t.semi ? ' ' + (t.semi > 0 ? '▲' : '▼') + Math.abs(t.semi) : '') + (t.duck ? ' ⇣' : '');
     nm.setAttribute('aria-label', t.name + ' settings' + (t.id === armed ? ', recording target' : ''));
     nm.onclick = () => { if (armed !== t.id) { armed = t.id; renderHeads(); toast('Recording goes to ' + t.name + '. Tap again for settings.'); } else openTrack(t); };
     const ms = document.createElement('div'); ms.className = 'ms';
@@ -1452,7 +1542,7 @@ function openTrack(t) {
   sheetTrack = t;
   $('tsTitle').textContent = t.name; $('tsName').value = t.name;
   $('tsVol').value = Math.round(t.vol * 100); $('tsPan').value = Math.round(t.pan * 100);
-  sheetLabels(); showKey(); $('trackSheet').classList.add('open');
+  sheetLabels(); showKey(); showDuck(); $('trackSheet').classList.add('open');
 }
 function sheetLabels() {
   const t = sheetTrack; if (!t) return;
@@ -1515,6 +1605,45 @@ function setKey(semi) {
 $('tsKeyDn2').onclick = () => setKey((sheetTrack.semi || 0) - 2); $('tsKeyDn').onclick = () => setKey((sheetTrack.semi || 0) - 1);
 $('tsKeyUp').onclick = () => setKey((sheetTrack.semi || 0) + 1); $('tsKeyUp2').onclick = () => setKey((sheetTrack.semi || 0) + 2);
 $('tsKeyReset').onclick = () => setKey(0);
+// ducking controls
+const DUCK_DEF = { amt: 8, thr: -30, att: 10, rel: 250 };
+function showDuck() {
+  const t = sheetTrack; if (!t) return;
+  const sel = $('tsDuckSrc'); sel.innerHTML = '';
+  const add = (v, txt) => { const o = document.createElement('option'); o.value = v; o.textContent = txt; sel.appendChild(o); };
+  add('', 'Off');
+  proj.tracks.forEach((x) => { if (x !== t) add(x.id, 'When ' + x.name + ' plays'); });
+  const d = t.duck && proj.tracks.some((x) => x.id === t.duck.src) ? t.duck : null;
+  sel.value = d ? d.src : '';
+  $('tsDuckCtl').hidden = !d;
+  const v = d || DUCK_DEF;
+  $('tsDuckAmt').value = v.amt; $('tsDuckThr').value = v.thr; $('tsDuckAtt').value = v.att; $('tsDuckRel').value = v.rel;
+  $('tsDuckAmtV').textContent = '−' + v.amt + ' dB'; $('tsDuckThrV').textContent = v.thr + ' dB';
+  $('tsDuckAttV').textContent = v.att + ' ms'; $('tsDuckRelV').textContent = v.rel + ' ms';
+  $('tsDuckV').textContent = d ? 'On' : 'Off';
+}
+$('tsDuckSrc').onchange = (e) => {
+  const t = sheetTrack; if (!t) return;
+  commit();
+  t.duck = e.target.value ? { ...DUCK_DEF, ...(t.duck || {}), src: e.target.value } : null;
+  duckCache.delete(t.id); save(); showDuck(); renderHeads(); render(); restartIfPlaying();
+  if (t.duck) toast(t.name + ' now dips when ' + proj.tracks.find((x) => x.id === t.duck.src).name + ' plays');
+};
+for (const [id, key] of [['tsDuckAmt', 'amt'], ['tsDuckThr', 'thr'], ['tsDuckAtt', 'att'], ['tsDuckRel', 'rel']]) {
+  const el = $(id);
+  el.addEventListener('pointerdown', () => { if (sheetTrack && sheetTrack.duck) commit(); });
+  el.addEventListener('input', () => {
+    const t = sheetTrack; if (!t || !t.duck) return;
+    t.duck = { ...t.duck, [key]: Number(el.value) }; showDuck(); render();
+  });
+  el.addEventListener('change', () => { save(); restartIfPlaying(); });
+}
+$('tsDuckBake').onclick = () => {
+  const t = sheetTrack; if (!t || !t.duck) return;
+  const n = bakeDuck(t);
+  showDuck(); renderHeads();
+  toast(n ? 'Baked into ' + n + ' points on ' + t.name + "'s volume line · Auto › Track to edit them" : 'Nothing to bake yet');
+};
 $('saveProjBtn').onclick = () => { closeSheets(); saveProjectFile(); };
 $('openProjBtn').onclick = () => $('projIn').click();
 $('projIn').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) { closeSheets(); openProjectFile(f); } });

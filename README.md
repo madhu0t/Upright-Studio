@@ -45,6 +45,13 @@ flows down onto it, and each track is a vertical lane.
   - Lines are edited with the song stopped: turning Auto on pauses playback, and while playing the lines just play back.
   - Plain drags still scroll. Outside Auto mode every line stays visible (faint) but can't be touched.
   - Playback, WAV/MP3 export and project files all include the lines; the waveform width follows the volume lines.
+- Ducking (sidechain), in track settings (tap a track name twice) › **Duck under**
+  - Pick the trigger ("When Drums plays"): this track's volume dips whenever the trigger is loud, like a sidechain
+    compressor / FL Studio Peak Controller. Controls: Amount (dB), Threshold, Attack, Release. The header shows ⇣.
+  - Works from the trigger's audio, clip/track volume, fades and volume lines; a MUTED trigger still ducks (ghost trigger).
+  - The waveform shows the dips; playback and export match exactly.
+  - **Bake to line** turns the ducking into ordinary points on the track's volume line (switches the live ducking off)
+    so you can edit them in Auto › Track. Undo restores the live ducking.
 - Song tempo and track key
   - ⋯ menu › **Song tempo**: one tempo for the whole mix, 50–150 % (−5 / −1 / +1 / +5 / back to 100 %), key unchanged.
     The edit stays in original time (ruler, markers, clips); playback and export run at the new tempo, and the LCD shows
