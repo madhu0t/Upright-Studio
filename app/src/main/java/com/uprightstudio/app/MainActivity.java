@@ -75,7 +75,10 @@ public class MainActivity extends Activity {
                 fileCallback = callback;
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("audio/*");
+                // Audio for imports; any file for opening a saved .upright project.
+                boolean project = false;
+                for (String a : params.getAcceptTypes()) if (a != null && a.contains(".upright")) project = true;
+                i.setType(project ? "*/*" : "audio/*");
                 i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
                 try {
                     startActivityForResult(i, PICK_FILES);

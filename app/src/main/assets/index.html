@@ -122,14 +122,17 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
 <div class="sheet" id="menuSheet" role="dialog" aria-modal="true" aria-labelledby="msTitle">
   <div class="box">
     <h2 id="msTitle">Project</h2>
-    <button id="exportBtn">Export mix as WAV</button>
+    <div class="row2"><button id="exportBtn">Export mix · WAV</button><button id="exportMp3Btn">Export mix · MP3</button></div>
+    <div class="row2"><button id="saveProjBtn">Save project file</button><button id="openProjBtn">Open project file</button></div>
+    <input id="projIn" type="file" accept=".upright,application/octet-stream" hidden>
     <button id="newBtn" class="danger">New project (clears everything)</button>
-    <p class="hint">Your project saves itself on this phone as you work. Exports go to Downloads › Upright Studio.</p>
-    <p class="hint">Gestures: drag the road to move through the song · pinch to zoom · tap a clip to select · drag a clip to move it (sideways to change track) · drag the bars at a selected clip's ends to trim.</p>
+    <p class="hint">Your project saves itself on this phone as you work. "Save project file" also writes the whole edit and all its audio into one .upright file you can keep, back up or open on another phone. Exports and project files go to Downloads › Upright Studio.</p>
+    <p class="hint">Gestures: drag the road to move through the song · pinch to zoom · tap a clip to select · hold a clip until it lifts, then drag to move it (sideways to change track) · drag the bars at a selected clip's ends to trim.</p>
     <button id="msClose">Close</button>
   </div>
 </div>
 
+<script src="lame.min.js"></script><!-- LAME MP3 encoder (lamejs, LGPL-3.0, see lame-LICENSE.txt) -->
 <script>
 const $ = (id) => document.getElementById(id);
 const COLORS = ['#8b5cf6', '#2f86ff', '#14b8a6', '#f59e0b', '#ef4444', '#ec4899'];
@@ -477,9 +480,32 @@ function encodeWav(chans, sr) {
   }
   return bytes;
 }
-async function exportMix() {
+function stampName(prefix, ext) {
+  const d = new Date(), p2 = (v) => String(v).padStart(2, '0');
+  return prefix + ' ' + d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + p2(d.getMinutes()) + '.' + ext;
+}
+// Writes bytes to Downloads › Upright Studio (via the app) or downloads them (in a browser). Returns true on success.
+function saveFile(name, mime, bytes) {
+  const N = window.UprightNative;
+  if (N && N.available && N.available()) {
+    N.begin(name, mime);
+    const CH = 3 * 1024 * 256;                     // ~768 KB per chunk (multiple of 3 for base64)
+    for (let i = 0; i < bytes.length; i += CH) {
+      let s = ''; const part = bytes.subarray(i, i + CH);
+      for (let k = 0; k < part.length; k += 8192) s += String.fromCharCode.apply(null, part.subarray(k, k + 8192));
+      if (!N.append(btoa(s))) { toast('Saving failed'); return false; }
+    }
+    const where = N.finish();
+    toast(where ? 'Saved to ' + where : 'Saving failed');
+    return !!where;
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: mime })); a.download = name; a.click();
+  toast('Saved ' + name);
+  return true;
+}
+async function renderMix() {
   const end = projectEnd();
-  if (!end) { toast('Nothing to export yet'); return; }
+  if (!end) { toast('Nothing to export yet'); return null; }
   pause();
   toast('Mixing…');
   const sr = 44100, oc = new OfflineAudioContext(2, Math.ceil((end + 0.2) * sr), sr);
@@ -489,25 +515,88 @@ async function exportMix() {
     if (!dests.has(t.id)) { const g = new GainNode(oc, { gain: trackGain(t) }), p = new StereoPannerNode(oc, { pan: t.pan }); g.connect(p); p.connect(m); dests.set(t.id, g); }
     return dests.get(t.id);
   });
-  const out = await oc.startRendering();
-  const wav = encodeWav([out.getChannelData(0), out.getChannelData(1)], sr);
-  const stamp = new Date(), name = 'Upright mix ' + stamp.getFullYear() + '-' + String(stamp.getMonth() + 1).padStart(2, '0') + '-' + String(stamp.getDate()).padStart(2, '0') + ' ' + String(stamp.getHours()).padStart(2, '0') + String(stamp.getMinutes()).padStart(2, '0') + '.wav';
-  const N = window.UprightNative;
-  if (N && N.available && N.available()) {
-    N.begin(name, 'audio/wav');
-    const CH = 3 * 1024 * 256;                     // ~768 KB per chunk (multiple of 3 for base64)
-    for (let i = 0; i < wav.length; i += CH) {
-      let s = ''; const part = wav.subarray(i, i + CH);
-      for (let k = 0; k < part.length; k += 8192) s += String.fromCharCode.apply(null, part.subarray(k, k + 8192));
-      if (!N.append(btoa(s))) { toast('Export failed while saving'); return; }
+  return oc.startRendering();
+}
+// 192 kbps stereo MP3 with LAME; yields now and then so the screen stays responsive.
+async function encodeMp3(L, R, sr) {
+  const enc = new lamejs.Mp3Encoder(2, sr, 192), n = L.length, B = 1152;
+  const l16 = new Int16Array(B), r16 = new Int16Array(B), parts = [];
+  const to16 = (v) => { v = v < -1 ? -1 : v > 1 ? 1 : v; return v < 0 ? v * 32768 : v * 32767; };
+  let size = 0, lastYield = Date.now();
+  for (let i = 0; i < n; i += B) {
+    const m = Math.min(B, n - i);
+    for (let k = 0; k < m; k++) { l16[k] = to16(L[i + k]); r16[k] = to16(R[i + k]); }
+    const b = enc.encodeBuffer(l16.subarray(0, m), r16.subarray(0, m));
+    if (b.length) { parts.push(new Uint8Array(b)); size += b.length; }
+    if (Date.now() - lastYield > 120) {
+      toast('Encoding MP3… ' + Math.round(i / n * 100) + '%');
+      await new Promise((r) => setTimeout(r, 0)); lastYield = Date.now();
     }
-    const where = N.finish();
-    toast(where ? 'Saved to ' + where : 'Export failed');
-  } else {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })); a.download = name; a.click();
-    toast('Exported ' + name);
   }
-  window.lastExport = { name, bytes: wav.length, seconds: out.duration };
+  const f = enc.flush(); if (f.length) { parts.push(new Uint8Array(f)); size += f.length; }
+  const out = new Uint8Array(size); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+async function exportMix(format) {
+  const out = await renderMix(); if (!out) return;
+  const L = out.getChannelData(0), R = out.getChannelData(1);
+  let bytes, name, mime;
+  if (format === 'mp3') {
+    if (!window.lamejs) { toast('MP3 encoder missing'); return; }
+    bytes = await encodeMp3(L, R, out.sampleRate); name = stampName('Upright mix', 'mp3'); mime = 'audio/mpeg';
+  } else {
+    bytes = encodeWav([L, R], out.sampleRate); name = stampName('Upright mix', 'wav'); mime = 'audio/wav';
+  }
+  saveFile(name, mime, bytes);
+  window.lastExport = { name, bytes: bytes.length, seconds: out.duration };
+}
+
+// ---------- project files (.upright) ----------
+// Layout: "UPRSTUD1" (8 bytes) · header length (uint32, little-endian) · header JSON (UTF-8) · each source's original audio bytes back to back.
+const PROJ_MAGIC = 'UPRSTUD1';
+function buildProjectFile() {
+  const ids = [...new Set(proj.tracks.flatMap((t) => t.clips.map((c) => c.src)))];
+  const metas = [], blobs = [];
+  for (const id of ids) {
+    const src = sources.get(id); if (!src || !src.bytes) continue;
+    const b = new Uint8Array(src.bytes); metas.push({ id, name: src.name, len: b.length }); blobs.push(b);
+  }
+  const head = new TextEncoder().encode(JSON.stringify({ app: 'Upright Studio', format: 1, saved: new Date().toISOString(), proj, sources: metas }));
+  const total = 12 + head.length + blobs.reduce((n, b) => n + b.length, 0);
+  const out = new Uint8Array(total), dv = new DataView(out.buffer);
+  for (let i = 0; i < 8; i++) out[i] = PROJ_MAGIC.charCodeAt(i);
+  dv.setUint32(8, head.length, true); out.set(head, 12);
+  let o = 12 + head.length; for (const b of blobs) { out.set(b, o); o += b.length; }
+  return out;
+}
+function saveProjectFile() {
+  if (!proj.tracks.length) { toast('Nothing to save yet'); return; }
+  pause(); toast('Packing project…');
+  setTimeout(() => saveFile(stampName('Upright project', 'upright'), 'application/octet-stream', buildProjectFile()), 30);
+}
+async function openProjectFile(file) {
+  let head, buf;
+  try {
+    buf = new Uint8Array(await file.arrayBuffer());
+    let magic = ''; for (let i = 0; i < 8; i++) magic += String.fromCharCode(buf[i]);
+    if (magic !== PROJ_MAGIC) throw new Error('not a project');
+    const len = new DataView(buf.buffer).getUint32(8, true);
+    head = JSON.parse(new TextDecoder().decode(buf.subarray(12, 12 + len)));
+    if (!head.proj || !Array.isArray(head.proj.tracks)) throw new Error('damaged');
+    pause(); await ensureCtx(); toast('Opening ' + file.name + '…');
+    let o = 12 + len;
+    for (const m of head.sources || []) {
+      const bytes = buf.slice(o, o + m.len).buffer; o += m.len;
+      if (!sources.has(m.id)) await addSource(m.id, m.name, bytes, true);
+    }
+  } catch (e) { toast("That isn't an Upright Studio project file"); return; }
+  commit();                                   // Undo brings back the project you had open
+  proj = head.proj;
+  proj.tracks.forEach((t) => t.clips = t.clips.filter((c) => sources.has(c.src)));
+  sel = null; armed = proj.tracks.length ? proj.tracks[0].id : null; ph = 0; startPh = 0;
+  changed(); updateLcd();
+  toast('Opened ' + file.name.replace(/\.upright$/i, ''));
 }
 
 // ---------- drawing ----------
@@ -945,7 +1034,11 @@ function closeSheets() { document.querySelectorAll('.sheet').forEach((s) => s.cl
 $('tsClose').onclick = closeSheets; $('msClose').onclick = closeSheets;
 document.querySelectorAll('.sheet').forEach((s) => s.addEventListener('click', (e) => { if (e.target === s) closeSheets(); }));
 $('menuBtn').onclick = () => $('menuSheet').classList.add('open');
-$('exportBtn').onclick = () => { closeSheets(); exportMix(); };
+$('exportBtn').onclick = () => { closeSheets(); exportMix('wav'); };
+$('exportMp3Btn').onclick = () => { closeSheets(); exportMix('mp3'); };
+$('saveProjBtn').onclick = () => { closeSheets(); saveProjectFile(); };
+$('openProjBtn').onclick = () => $('projIn').click();
+$('projIn').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) { closeSheets(); openProjectFile(f); } });
 $('newBtn').onclick = async () => {
   if (!confirmNew()) return;
   closeSheets(); pause();

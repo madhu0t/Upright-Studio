@@ -25,8 +25,14 @@ flows down onto it, and each track is a vertical lane.
   - Clip volume: select a clip, then drag one of its side edges (the small grips) outward for louder or inward for quieter
     (−∞ to +12 dB, snaps to 0 dB); double-tap a grip to reset. The waveform width follows the volume
 - Saves the project on the phone automatically
-- Exports the mix as a WAV to Downloads › Upright Studio
+- Project files: ⋯ › "Save project file" writes the whole edit (tracks, clips, fades, volumes) plus all its audio into
+  one `.upright` file in Downloads › Upright Studio. "Open project file" loads one back (Undo returns to the project you had open)
+- Exports the mix as WAV or MP3 (192 kbps stereo) to Downloads › Upright Studio
 
 ## Build
 
 Every push to `main` makes GitHub Actions build the APK and publish it under **Releases** (Upright-Studio.apk).
+
+## Credits
+
+MP3 encoding uses [lamejs](https://github.com/zhuker/lamejs) (LGPL-3.0), a JavaScript port of LAME. See `app/src/main/assets/lame-LICENSE.txt`.
