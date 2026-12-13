@@ -33,6 +33,17 @@ flows down onto it, and each track is a vertical lane.
 - Saves the project on the phone automatically
 - Project files: ⋯ › "Save project file" writes the whole edit (tracks, clips, fades, volumes) plus all its audio into
   one `.upright` file in Downloads › Upright Studio. "Open project file" loads one back (Undo returns to the project you had open)
+- Automation (tap **Auto** in the top bar)
+  - A bar appears: **Volume / Pan** picks the line, **Clip / Track** picks who owns it, **Clear** removes it.
+    - Clip line: belongs to the selected clip and moves, splits, copies and trims with its audio.
+    - Track line: belongs to the track (the one you last tapped) and runs the whole song, whatever clips are on it;
+      Ripple delete keeps it in step.
+    - Both can exist at once: volume lines multiply, pan lines add.
+  - Tap inside the lane to drop a point exactly where you tap (left = quiet / L, right = loud / R; snaps to 100 % and centre).
+    Drag a point: up/down = time, sideways = level. Drag the ◆ between two points sideways to curve that stretch.
+    Double-tap a point to delete it, a ◆ to straighten it. A live label shows the value.
+  - Plain drags still scroll. Outside Auto mode every line stays visible (faint) but can't be touched.
+  - Playback, WAV/MP3 export and project files all include the lines; the waveform width follows the volume lines.
 - Song tempo and track key
   - ⋯ menu › **Song tempo**: one tempo for the whole mix, 50–150 % (−5 / −1 / +1 / +5 / back to 100 %), key unchanged.
     The edit stays in original time (ruler, markers, clips); playback and export run at the new tempo, and the LCD shows

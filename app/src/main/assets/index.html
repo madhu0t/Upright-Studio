@@ -53,6 +53,11 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
 .r2 button{font-size:14px;padding:0 4px}
 .r3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .r3[hidden]{display:none}
+.r4{grid-template-columns:repeat(5,minmax(0,1fr))}
+.r4[hidden]{display:none}
+.dock .r4 button{background:#0e3a44;color:#d8f7ff;box-shadow:0 3px 0 #061c21;font-weight:600;font-size:14px;padding:0 2px}
+.dock .r4 button.on{background:#22d3ee;color:#062a31;box-shadow:0 3px 0 #0e7f90}
+.top #autoBtn.on{background:#22d3ee;border-color:#22d3ee;color:#062a31;font-weight:600}
 .dock .r3 button{background:#ffd400;color:#1b1c1f;box-shadow:0 3px 0 #a88c00;font-weight:600}
 .dock button{background:light-dark(#3a3b41,#f6f5f1);color:light-dark(#f2f1ec,#1b1c1f);border:0;box-shadow:0 3px 0 light-dark(#111,#aaa9a4);border-radius:12px;min-height:48px;display:flex;align-items:center;justify-content:center;gap:6px}
 .dock button:active{transform:translateY(2px);box-shadow:0 1px 0 light-dark(#111,#aaa9a4)}
@@ -86,6 +91,7 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
   <h1>Upright Studio</h1>
   <label class="btn" title="Import audio">Import<input id="fileIn" type="file" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac" multiple></label>
   <button id="addTrack" aria-label="Add track">+ Track</button>
+  <button id="autoBtn" aria-pressed="false" aria-label="Automation mode">Auto</button>
   <button id="menuBtn" aria-label="Project menu">⋯</button>
 </header>
 
@@ -110,6 +116,13 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
     <button id="split" disabled>Split</button>
     <button id="dup" disabled>Copy</button>
     <button id="del" disabled>Delete</button>
+  </div>
+  <div class="row r4" id="autoBar" hidden>
+    <button id="apVol" aria-label="Edit the volume line">Volume</button>
+    <button id="apPan" aria-label="Edit the pan line">Pan</button>
+    <button id="asClip" aria-label="Line belongs to the selected clip">Clip</button>
+    <button id="asTrack" aria-label="Line belongs to the whole track">Track</button>
+    <button id="aClear" aria-label="Clear this line">Clear</button>
   </div>
   <div class="row r3" id="segBar" hidden>
     <button id="segKeep" aria-label="Trim the clip to this section">Keep only</button>
@@ -145,7 +158,7 @@ label.btn{font:500 15px Barlow,sans-serif;background:var(--panel);border:1px sol
     <input id="projIn" type="file" accept=".upright,application/octet-stream" hidden>
     <button id="newBtn" class="danger">New project (clears everything)</button>
     <p class="hint">Your project saves itself on this phone as you work. "Save project file" also writes the whole edit and all its audio into one .upright file you can keep, back up or open on another phone. Exports and project files go to Downloads › Upright Studio.</p>
-    <p class="hint">Gestures: drag the road to move through the song · pinch to zoom · tap a clip to select · hold a clip until it lifts, then drag to move it (sideways to change track) · Marker drops a marker on the clip under the playhead (works while playing); drag a marker's flag to move it, double-tap the flag to remove it · tap between two markers to select that section, then Keep only, Delete or Ripple delete · drag the bars at a selected clip's ends to trim.</p>
+    <p class="hint">Gestures: drag the road to move through the song · pinch to zoom · tap a clip to select · hold a clip until it lifts, then drag to move it (sideways to change track) · Marker drops a marker on the clip under the playhead (works while playing); drag a marker's flag to move it, double-tap the flag to remove it · tap between two markers to select that section, then Keep only, Delete or Ripple delete · Auto: draw volume/pan lines for a clip or a whole track — tap to add a point, drag it (up/down = time, sideways = level), drag the ◆ between points to curve, double-tap to delete; plain drags still scroll · drag the bars at a selected clip's ends to trim.</p>
     <button id="msClose">Close</button>
   </div>
 </div>
@@ -195,13 +208,15 @@ function envelope(param, c, skip, when, T = 1) {   // T = song tempo: clip secon
     if (fo) rels.push(c.dur - fo + fo * k / FADE_STEPS);
   }
   if (!fo) rels.push(c.dur - A);
+  const av = lineOf(c, 'vol');                // clip volume line
+  if (av) for (const x of autoTimes(av, c.offset + skip, c.offset + c.dur)) rels.push(x - c.offset);
   rels.sort((a, b) => a - b);
-  const G = clipGain(c);
+  const G = clipGain(c), lineAt = (r) => av ? autoVal(av, c.offset + r, 1) : 1;
   param.setValueAtTime(0, when);
   let last = skip;
   for (const r of rels) {
     if (r <= last + 1e-5 || r >= c.dur - 1e-6) continue;
-    param.linearRampToValueAtTime(fadeGainAt(c, r) * G, when + (r - skip) / T);
+    param.linearRampToValueAtTime(fadeGainAt(c, r) * G * lineAt(r), when + (r - skip) / T);
     last = r;
   }
   param.linearRampToValueAtTime(0, when + (c.dur - skip) / T);
@@ -263,6 +278,66 @@ async function ensureStretched() {             // make sure every clip has the a
   try { await stretching; } finally { stretching = null; }
 }
 function keyLabel(semi) { semi = semi || 0; return semi === 0 ? 'Original' : (semi > 0 ? '+' : '−') + Math.abs(semi) + ' st'; }
+
+// ---------- automation ----------
+// Lines of points [time, value, bend]. A clip's line uses SOURCE time (moves/splits/trims with the audio);
+// a track's line uses song time (spans the whole song). Clip and track lines combine: volume multiplies, pan adds.
+const AUTO = {
+  vol: { min: 0, max: 1.5, def: 1, snap: 1, color: '#22d3ee', name: 'Volume', fmt: (v) => Math.round(v * 100) + '%' },
+  pan: { min: -1, max: 1, def: 0, snap: 0, color: '#f472b6', name: 'Pan', fmt: (v) => Math.abs(v) < 0.02 ? 'C' : (v < 0 ? 'L ' : 'R ') + Math.round(Math.abs(v) * 100) },
+};
+let autoMode = false, autoParam = 'vol', autoScope = 'clip';
+function autoVal(pts, x, def) {
+  if (!pts || !pts.length) return def;
+  const n = pts.length;
+  if (x <= pts[0][0]) return pts[0][1];
+  if (x >= pts[n - 1][0]) return pts[n - 1][1];
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (pts[m][0] <= x) lo = m; else hi = m; }
+  const a = pts[lo], b = pts[hi], f = (x - a[0]) / ((b[0] - a[0]) || 1);
+  return a[1] + (b[1] - a[1]) * fadeShape(f, a[2] || 0);
+}
+function lineOf(o, p) { return o && o.auto && o.auto[p] && o.auto[p].length ? o.auto[p] : null; }
+function autoTimes(pts, x0, x1) {             // where to sample a line between x0 and x1 for playback
+  const out = []; if (!pts) return out;
+  for (let i = 0; i < pts.length; i++) {
+    const t = pts[i][0]; if (t > x0 && t < x1) out.push(t);
+    if (i < pts.length - 1 && (pts[i][2] || 0) !== 0) {
+      const t2 = pts[i + 1][0];
+      for (let k = 1; k < 16; k++) { const v = t + (t2 - t) * k / 16; if (v > x0 && v < x1) out.push(v); }
+    }
+  }
+  return out;
+}
+const clampPan = (v) => Math.max(-1, Math.min(1, v));
+function schedParam(param, pts, def, x0, x1, when0, T, map = (v) => v) {   // line time x0 plays at when0
+  param.setValueAtTime(map(autoVal(pts, x0, def)), when0);
+  for (const x of autoTimes(pts, x0, x1)) param.linearRampToValueAtTime(map(autoVal(pts, x, def)), when0 + (x - x0) / T);
+}
+// the line being edited in Auto mode
+function autoTarget() {
+  if (!autoMode) return null;
+  if (autoScope === 'clip') {
+    const f = sel && findClip(sel); if (!f) return null;
+    return { scope: 'clip', t: f.t, c: f.c, lane: proj.tracks.indexOf(f.t) };
+  }
+  const t = proj.tracks.find((x) => x.id === armed) || proj.tracks[0]; if (!t) return null;
+  return { scope: 'track', t, lane: proj.tracks.indexOf(t) };
+}
+function tgtObj(tg) { return tg.scope === 'clip' ? tg.c : tg.t; }
+function tgtPts(tg) { const o = tgtObj(tg); return (o.auto && o.auto[autoParam]) || []; }
+function setTgtPts(tg, pts) { const o = tgtObj(tg); o.auto = { ...(o.auto || {}), [autoParam]: pts }; }
+const lineToSong = (tg, x) => tg.scope === 'clip' ? tg.c.start + (x - tg.c.offset) : x;
+const songToLine = (tg, t) => tg.scope === 'clip' ? tg.c.offset + (t - tg.c.start) : t;
+function laneBox(lane) { const lw = laneW(); return { x0: lane * lw + 4 * DPR, w: lw - 8 * DPR }; }
+function valToX(lane, p, v) { const r = laneBox(lane), A = AUTO[p]; return r.x0 + 8 * DPR + (v - A.min) / (A.max - A.min) * (r.w - 16 * DPR); }
+function xToVal(lane, p, x) {
+  const r = laneBox(lane), A = AUTO[p];
+  let v = A.min + (x - r.x0 - 8 * DPR) / Math.max(1, r.w - 16 * DPR) * (A.max - A.min);
+  v = Math.max(A.min, Math.min(A.max, v));
+  if (Math.abs(v - A.snap) < (A.max - A.min) * 0.03) v = A.snap;
+  return Math.round(v * 1000) / 1000;
+}
 
 // ---------- markers ----------
 // c.marks holds marker positions in SOURCE time (seconds into the audio file), so they stay put when the clip is moved or trimmed.
@@ -383,7 +458,16 @@ function updateMix() {
 function scheduleClips(ac, from, when0, getDest) {
   const out = [], T = songTempo();
   for (const t of proj.tracks) {
-    const dest = getDest(t), stretched = needsStretch(t);
+    let dest = getDest(t); const stretched = needsStretch(t);
+    const tv = lineOf(t, 'vol'), tp = lineOf(t, 'pan');
+    if (tv || tp) {                            // track lines: an extra gain + panner for this playback
+      const ag = new GainNode(ac, { gain: 1 }), ap = new StereoPannerNode(ac, { pan: 0 });
+      ag.connect(ap); ap.connect(dest);
+      const endX = Math.max(from + 0.01, projectEnd() + 1);
+      if (tv) schedParam(ag.gain, tv, 1, from, endX, when0, T);
+      if (tp) schedParam(ap.pan, tp, 0, from, endX, when0, T, clampPan);
+      dest = ag; out.push({ stop() { try { ag.disconnect(); ap.disconnect(); } catch (e) {} } });
+    }
     for (const c of t.clips) {
       if (c.start + c.dur <= from) continue;
       const s = sources.get(c.src); if (!s) continue;
@@ -395,7 +479,13 @@ function scheduleClips(ac, from, when0, getDest) {
       if (stretched && !sb) node.playbackRate.value = T;   // not processed yet: plain speed-up so timing still holds
       const env = new GainNode(ac, { gain: 0 });
       envelope(env.gain, c, skip, when, T);       // user fades + anti-click ramps
-      node.connect(env); env.connect(dest);
+      let cdest = dest; const cpl = lineOf(c, 'pan');
+      if (cpl) {                               // clip pan line
+        const cp = new StereoPannerNode(ac, { pan: 0 }); cp.connect(dest);
+        schedParam(cp.pan, cpl, 0, c.offset + skip, c.offset + c.dur, when, T, clampPan);
+        cdest = cp; out.push({ stop() { try { cp.disconnect(); } catch (e) {} } });
+      }
+      node.connect(env); env.connect(cdest);
       if (sb) node.start(when, (c.offset + skip) / T, len / T);
       else node.start(when, c.offset + skip, len);
       out.push(node);
@@ -521,14 +611,14 @@ function splitSel() {
   if (t <= c.start + MIN_CLIP || t >= c.start + c.dur - MIN_CLIP) { toast('Move the playhead inside the clip to split it'); return; }
   commit();
   const cut = t - c.start;
-  const b = { id: uid(), src: c.src, start: t, offset: c.offset + cut, dur: c.dur - cut, fi: 0, fic: 0, fo: c.fo || 0, foc: c.foc || 0, db: c.db || 0, marks: c.marks ? [...c.marks] : undefined };
+  const b = { id: uid(), src: c.src, start: t, offset: c.offset + cut, dur: c.dur - cut, fi: 0, fic: 0, fo: c.fo || 0, foc: c.foc || 0, db: c.db || 0, marks: c.marks ? [...c.marks] : undefined, auto: c.auto ? JSON.parse(JSON.stringify(c.auto)) : undefined };
   c.dur = cut; c.fo = 0; clampFades(c); clampFades(b); f.t.clips.push(b); sel = b.id;
   changed(); toast('Split');
 }
 function dupSel() {
   const f = sel && findClip(sel); if (!f) return;
   commit();
-  const { c } = f, b = { ...c, id: uid(), start: c.start + c.dur, marks: c.marks ? [...c.marks] : undefined };
+  const { c } = f, b = { ...c, id: uid(), start: c.start + c.dur, marks: c.marks ? [...c.marks] : undefined, auto: c.auto ? JSON.parse(JSON.stringify(c.auto)) : undefined };
   f.t.clips.push(b); sel = b.id;
   changed(); toast('Copied after the clip');
 }
@@ -551,8 +641,9 @@ function addMarker() {
 }
 function piecesWithout(c, a, b) {             // the clip minus the section a..b, as 0–2 clips
   const out = [];
-  if (a > MIN_CLIP / 2) out.push({ ...c, dur: a, fo: 0, foc: 0, marks: c.marks ? [...c.marks] : undefined });
-  if (c.dur - b > MIN_CLIP / 2) out.push({ ...c, id: uid(), start: c.start + b, offset: c.offset + b, dur: c.dur - b, fi: 0, fic: 0, marks: c.marks ? [...c.marks] : undefined });
+  const cp = () => ({ marks: c.marks ? [...c.marks] : undefined, auto: c.auto ? JSON.parse(JSON.stringify(c.auto)) : undefined });
+  if (a > MIN_CLIP / 2) out.push({ ...c, dur: a, fo: 0, foc: 0, ...cp() });
+  if (c.dur - b > MIN_CLIP / 2) out.push({ ...c, id: uid(), start: c.start + b, offset: c.offset + b, dur: c.dur - b, fi: 0, fic: 0, ...cp() });
   out.forEach(clampFades);
   return out;
 }
@@ -574,6 +665,9 @@ function segDelete(ripple) {                  // remove the section; ripple also
   if (ripple) {
     for (const p of parts) if (p.start >= cut - 1e-6) p.start -= len;
     for (const o of t.clips) if (o !== c && o.start >= cut - 1e-6) o.start = Math.max(0, o.start - len);
+    if (t.auto) for (const p of Object.keys(t.auto)) {   // track lines: drop the cut part, pull the rest back
+      t.auto[p] = (t.auto[p] || []).filter((q) => q[0] <= c.start + a || q[0] >= cut).map((q) => q[0] >= cut ? [q[0] - len, q[1], q[2]] : q);
+    }
   }
   const i = t.clips.indexOf(c); t.clips.splice(i, 1, ...parts);
   sel = parts.length ? parts[parts.length - 1].id : null; selSeg = null;
@@ -788,6 +882,7 @@ function render() {
     for (const c of t.clips) drawClip(c, t, x0, w, c.id === sel);
     if (rec && rec.track === t.id) drawLiveRec(x0, w);
   });
+  drawAutoLines();
   // playhead
   const py = playY();
   g.fillStyle = rec ? '#ff4d3d' : '#8b5cf6';
@@ -817,7 +912,8 @@ function drawClip(c, t, x0, w, isSel) {
     let i0 = Math.floor(st * PEAK_RATE), i1 = Math.max(i0 + 1, Math.floor((st + dpp) * PEAK_RATE)), m = 0;
     if (i1 - i0 > 64) i1 = i0 + 64;
     for (let k = i0; k < i1 && k < p.length; k++) if (p[k] > m) m = p[k];
-    const hw = Math.max(DPR * 0.5, Math.min(half, m * half * fadeGainAt(c, tt - c.start) * clipGain(c)));
+    const lv = (lineOf(c, 'vol') ? autoVal(c.auto.vol, st, 1) : 1) * (lineOf(t, 'vol') ? autoVal(t.auto.vol, tt, 1) : 1);
+    const hw = Math.max(DPR * 0.5, Math.min(half, m * half * fadeGainAt(c, tt - c.start) * clipGain(c) * lv));
     g.fillRect(mid - hw, y, hw * 2, 1);
   }
   // name at the clip's start (bottom)
@@ -910,6 +1006,20 @@ function drawFades(c, t, x0, w, yTop, yBot) {
 }
 function drawFadeLabel() {                    // live readout while shaping a fade or the clip volume
   const movingClip = drag && drag.lifted && drag.h && drag.h.kind === 'clip';
+  if (drag && drag.moved && drag.h && (drag.h.kind === 'apt' || drag.h.kind === 'aten')) {
+    const { tg, i } = drag.h, pts = tgtPts(tg), pt = pts[i]; if (!pt) return;
+    const A = AUTO[autoParam];
+    const text = drag.h.kind === 'apt'
+      ? A.name + ' ' + A.fmt(pt[1]) + ' @ ' + fmtShort(Math.round(lineToSong(tg, pt[0]) * 10) / 10)
+      : A.name + ' curve · ' + (pt[2] ? (pt[2] > 0 ? 'faster' : 'slower') + ' ' + Math.round(Math.abs(pt[2]) * 100) + '%' : 'straight');
+    g.font = `600 ${12 * DPR}px Barlow, sans-serif`; g.textBaseline = 'middle'; g.textAlign = 'center';
+    const tw = g.measureText(text).width + 20 * DPR, th = 26 * DPR, lw = laneW();
+    const bx = Math.max(4 * DPR, Math.min(W - tw - 4 * DPR, (tg.lane + 0.5) * lw - tw / 2));
+    const by = Math.max(4 * DPR, Math.min(H - th - 4 * DPR, yOf(lineToSong(tg, pt[0])) - 58 * DPR));
+    g.fillStyle = '#0e7f90'; roundRect(bx, by, tw, th, th / 2); g.fill();
+    g.fillStyle = '#fff'; g.fillText(text, bx + tw / 2, by + th / 2); g.textAlign = 'left';
+    return;
+  }
   if (!movingClip && !(drag && drag.moved && drag.h && (drag.h.kind === 'fade' || drag.h.kind === 'gain'))) return;
   const { c, isIn, lane } = drag.h;
   let text, anchorY;
@@ -932,6 +1042,54 @@ function drawFadeLabel() {                    // live readout while shaping a fa
   g.fillStyle = '#fff'; g.fillText(text, bx + tw / 2, by + th / 2);
   g.textAlign = 'left';
 }
+function drawAutoLines() {
+  const tg = autoTarget();
+  const isActive = (scope, o, p) => tg && tg.scope === scope && tgtObj(tg) === o && p === autoParam;
+  const line = (lane, p, pts, toSong, y0, y1, active) => {
+    const A = AUTO[p]; const top = Math.max(0, y0), bot = Math.min(H, y1); if (bot <= top) return;
+    g.save();
+    g.strokeStyle = A.color; g.globalAlpha = active ? 1 : autoMode ? 0.35 : 0.5;
+    g.lineWidth = (active ? 2.6 : 1.4) * DPR; if (!active) g.setLineDash([5 * DPR, 4 * DPR]);
+    g.beginPath();
+    for (let y = top, k = 0; y <= bot; y += 3 * DPR, k++) {
+      const x = valToX(lane, p, autoVal(pts, toSong(tOf(y)), A.def));
+      if (k) g.lineTo(x, y); else g.moveTo(x, y);
+    }
+    g.stroke(); g.restore();
+  };
+  proj.tracks.forEach((t, lane) => {
+    for (const p of ['vol', 'pan']) {
+      if (autoMode && p !== autoParam) continue;
+      for (const c of t.clips) {
+        const pts = lineOf(c, p); if (!pts) continue;
+        line(lane, p, pts, (st) => c.offset + (st - c.start), yOf(c.start + c.dur), yOf(c.start), isActive('clip', c, p));
+      }
+      const tp = lineOf(t, p); if (tp) line(lane, p, tp, (st) => st, 0, H, isActive('track', t, p));
+    }
+  });
+  if (!tg) return;
+  // the line being edited: guide where it is empty, then its points and curve handles
+  const A = AUTO[autoParam], pts = tgtPts(tg);
+  const y0 = tg.scope === 'clip' ? yOf(tg.c.start + tg.c.dur) : 0, y1 = tg.scope === 'clip' ? yOf(tg.c.start) : H;
+  if (!pts.length) {
+    g.save(); g.strokeStyle = A.color; g.globalAlpha = 0.7; g.lineWidth = 1.5 * DPR; g.setLineDash([3 * DPR, 5 * DPR]);
+    const gx = valToX(tg.lane, autoParam, A.def); g.beginPath(); g.moveTo(gx, Math.max(0, y0)); g.lineTo(gx, Math.min(H, y1)); g.stroke(); g.restore();
+  }
+  pts.forEach((pt, i) => {
+    const y = yOf(lineToSong(tg, pt[0])), x = valToX(tg.lane, autoParam, pt[1]);
+    if (y > -20 && y < H + 20) {
+      g.beginPath(); g.arc(x, y, 8 * DPR, 0, Math.PI * 2); g.fillStyle = A.color; g.fill();
+      g.lineWidth = 2 * DPR; g.strokeStyle = '#062a31'; g.stroke();
+    }
+    if (i < pts.length - 1) {                  // curve handle halfway between points
+      const mx = (pt[0] + pts[i + 1][0]) / 2, my = yOf(lineToSong(tg, mx)), xx = valToX(tg.lane, autoParam, autoVal(pts, mx, A.def));
+      if (my > -20 && my < H + 20) {
+        const r = 6 * DPR; g.beginPath(); g.moveTo(xx, my - r); g.lineTo(xx + r, my); g.lineTo(xx, my + r); g.lineTo(xx - r, my); g.closePath();
+        g.fillStyle = '#fff'; g.fill(); g.lineWidth = 1.5 * DPR; g.strokeStyle = A.color; g.stroke();
+      }
+    }
+  });
+}
 function drawLiveRec(x0, w) {
   const len = rec.len / ctx.sampleRate, yTop = yOf(rec.at + len), yBot = yOf(rec.at);
   g.fillStyle = '#ff4d3d33'; roundRect(x0, yTop, w, yBot - yTop, 6 * DPR); g.fill();
@@ -950,10 +1108,29 @@ function roundRect(x, y, w, h, r) {
 
 // ---------- touch on the road ----------
 const pts = new Map(); let drag = null, pinch = null, lastGainTap = { id: null, at: 0 };
-let lastMarkTap = { c: null, m: 0, at: 0 };
+let lastMarkTap = { c: null, m: 0, at: 0 }, lastAutoTap = { k: null, i: -1, at: 0 };
 const LIFT_MS = 380; let liftTimer = 0, liftHintShown = false;
 function hit(x, y) {                         // x,y in device px
   const lane = Math.floor(x / laneW()), t = proj.tracks[lane]; if (!t) return null;
+  const tg = autoTarget();
+  if (tg && lane === tg.lane) {              // Auto mode: the line being edited owns its lane
+    const pts = tgtPts(tg); let best = null, bd = 22 * DPR;
+    pts.forEach((pt, i) => {
+      const d = Math.hypot(x - valToX(lane, autoParam, pt[1]), y - yOf(lineToSong(tg, pt[0])));
+      if (d < bd) { bd = d; best = { kind: 'apt', tg, i, t, lane }; }
+    });
+    if (!best) {
+      let bd2 = 18 * DPR;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+        const d = Math.hypot(x - valToX(lane, autoParam, autoVal(pts, mx, AUTO[autoParam].def)), y - yOf(lineToSong(tg, mx)));
+        if (d < bd2) { bd2 = d; best = { kind: 'aten', tg, i, t, lane }; }
+      }
+    }
+    if (best) return best;
+    const st = tOf(y);
+    if (tg.scope === 'track' || (st >= tg.c.start && st <= tg.c.start + tg.c.dur)) return { kind: 'aadd', tg, t, lane };
+  }
   {                                          // fade handles win over everything else near them
     const lw = laneW(), x0 = lane * lw + 4 * DPR, w = lw - 8 * DPR, hx = fadeHandleX(x0, w), HR = 20 * DPR;
     let best = null, bd = HR;
@@ -1007,7 +1184,7 @@ cv.addEventListener('pointerdown', (e) => {
   if (rec) return;
   const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * DPR, y = (e.clientY - r.top) * DPR;
   const h = hit(x, y);
-  drag = { h, x0: e.clientX, y0: e.clientY, py: y, moved: false, ph0: curTime(), wasPlaying: playing, lifted: false };
+  drag = { h, x0: e.clientX, y0: e.clientY, px: x, py: y, moved: false, ph0: curTime(), wasPlaying: playing, lifted: false };
   if (h && h.c) drag.orig = { ...h.c };
   // A plain drag always scrolls the song, even on top of a clip.
   // To move a clip, press and HOLD it until it lifts (buzz + glow), then drag.
@@ -1042,11 +1219,29 @@ cv.addEventListener('pointermove', (e) => {
     if (k === 'clip' && drag.lifted && drag.h.c.id !== sel) { sel = drag.h.c.id; refreshButtons(); }
     if ((k === 'fade' || k === 'gain' || k === 'mark') && drag.h.kind !== 'empty') { commit(); sel = drag.h.c.id; drag.wasPlaying = false; }   // keeps playing; re-cued on release
     else if ((k === 'clip' && drag.lifted) || k === 'trimEnd' || k === 'trimStart') { commit(); if (playing) { ph = curTime(); playing = false; stopVoices(); } }
-    else { if (playing) { ph = curTime(); playing = false; stopVoices(); } }
+    else if (k !== 'apt' && k !== 'aten') { if (playing) { ph = curTime(); playing = false; stopVoices(); } }
   }
+  if (!drag.autoInit && drag.h && (drag.h.kind === 'apt' || drag.h.kind === 'aten')) {
+    drag.autoInit = true; commit(); drag.wasPlaying = false;           // keeps playing; re-cued on release
+    drag.p0 = tgtPts(drag.h.tg)[drag.h.i].slice();
+  }
+  if (drag.h && drag.h.kind === 'aadd') drag.h = { kind: 'empty', t: drag.h.t, lane: drag.h.lane };   // drag on the lane = scroll
   if (drag.h && drag.h.kind !== 'empty' && drag.h.kind !== 'mark' && selSeg) { selSeg = null; refreshButtons(); }
   const k = drag.h ? drag.h.kind : 'empty', dt = -dy / pps, o = drag.orig;
-  if (k === 'mark') {                         // slide a marker along its clip
+  if (k === 'apt') {                          // up/down = time, sideways = level
+    const { tg, i } = drag.h, pts = tgtPts(tg).map((q) => q.slice());
+    const r = cv.getBoundingClientRect(), xpx = (e.clientX - r.left) * DPR;
+    let tx = songToLine(tg, lineToSong(tg, drag.p0[0]) + dt);
+    const lo = i > 0 ? pts[i - 1][0] + 0.01 : (tg.scope === 'clip' ? tg.c.offset : 0);
+    const hi = i < pts.length - 1 ? pts[i + 1][0] - 0.01 : (tg.scope === 'clip' ? tg.c.offset + tg.c.dur : Infinity);
+    tx = Math.max(lo, Math.min(hi, tx));
+    pts[i] = [tx, xToVal(tg.lane, autoParam, xpx), pts[i][2] || 0];
+    setTgtPts(tg, pts);
+  } else if (k === 'aten') {                  // sideways bends the segment
+    const { tg, i } = drag.h, pts = tgtPts(tg).map((q) => q.slice());
+    let b = Math.max(-1, Math.min(1, (drag.p0[2] || 0) + dx / 70)); if (Math.abs(b) < 0.1) b = 0;
+    pts[i][2] = Math.round(b * 100) / 100; setTgtPts(tg, pts);
+  } else if (k === 'mark') {                  // slide a marker along its clip
     const c = drag.h.c, lo = c.offset + 0.02, hi = c.offset + c.dur - 0.02;
     const nm = Math.max(lo, Math.min(hi, drag.h.m + dt));
     const ms = (c.marks || []).slice(), i = ms.findIndex((x) => Math.abs(x - (drag.h.cur ?? drag.h.m)) < 1e-6);
@@ -1093,6 +1288,27 @@ function endPointer(e) {
   if (pinch) { if (pts.size < 2) pinch = null; drag = null; return; }
   if (!drag) return;
   const d = drag; drag = null;
+  if (d.h && (d.h.kind === 'apt' || d.h.kind === 'aten' || d.h.kind === 'aadd')) {
+    const { tg } = d.h, A = AUTO[autoParam];
+    if (d.moved) { changed(); return; }
+    const now = Date.now(), dbl = lastAutoTap.k === d.h.kind && lastAutoTap.i === d.h.i && now - lastAutoTap.at < 400;
+    lastAutoTap = { k: d.h.kind, i: d.h.i, at: now };
+    if (d.h.kind === 'aadd') {               // tap = new point right where you tapped
+      commit();
+      const pts = tgtPts(tg).map((q) => q.slice()), tx = songToLine(tg, tOf(d.py));
+      pts.push([tx, xToVal(tg.lane, autoParam, d.px), 0]); pts.sort((a, b) => a[0] - b[0]);
+      setTgtPts(tg, pts); changed();
+      if (pts.length === 1) toast(A.name + ' point added · add more, then drag them');
+      return;
+    }
+    if (dbl && d.h.kind === 'apt') {         // double-tap a point = delete it
+      commit(); const pts = tgtPts(tg).filter((_, j) => j !== d.h.i); setTgtPts(tg, pts); changed(); toast('Point removed');
+    } else if (dbl && d.h.kind === 'aten') { // double-tap a curve handle = straight again
+      commit(); const pts = tgtPts(tg).map((q) => q.slice()); pts[d.h.i][2] = 0; setTgtPts(tg, pts); changed();
+    } else toast(d.h.kind === 'apt' ? 'Drag: up/down = time, sideways = level · double-tap to delete' : 'Drag sideways to curve · double-tap to straighten');
+    render();
+    return;
+  }
   if (d.h && d.h.kind === 'mark') {
     const { c, t } = d.h; sel = c.id; armed = t.id;
     if (!d.moved) {                          // double-tap a flag removes the marker
@@ -1306,6 +1522,24 @@ $('rec').onclick = () => rec ? stopRec() : startRec();
 $('home').onclick = () => { ph = 0; startPh = 0; if (playing) play(); render(); updateLcd(); };
 $('undo').onclick = undo; $('redo').onclick = redo;
 $('mark').onclick = addMarker;
+function autoHint() {
+  const tg = autoTarget(), A = AUTO[autoParam];
+  if (!tg) { toast(autoScope === 'clip' ? 'Tap a clip to draw its ' + A.name.toLowerCase() + ' line' : 'Add a track first'); return; }
+  toast(A.name + ' line for ' + (tg.scope === 'clip' ? 'this clip' : 'track ' + tg.t.name) + ' · tap to add points');
+}
+$('autoBtn').onclick = () => {
+  autoMode = !autoMode; selSeg = null;
+  if (autoMode) autoHint();
+  refreshButtons(); render();
+};
+$('apVol').onclick = () => { autoParam = 'vol'; refreshButtons(); render(); autoHint(); };
+$('apPan').onclick = () => { autoParam = 'pan'; refreshButtons(); render(); autoHint(); };
+$('asClip').onclick = () => { autoScope = 'clip'; refreshButtons(); render(); autoHint(); };
+$('asTrack').onclick = () => { autoScope = 'track'; refreshButtons(); render(); autoHint(); };
+$('aClear').onclick = () => {
+  const tg = autoTarget(); if (!tg || !tgtPts(tg).length) return;
+  commit(); setTgtPts(tg, []); changed(); toast(AUTO[autoParam].name + ' line cleared · Undo brings it back');
+};
 $('segKeep').onclick = segKeep; $('segDel').onclick = () => segDelete(false); $('segRipple').onclick = () => segDelete(true);
 $('split').onclick = splitSel; $('dup').onclick = dupSel; $('del').onclick = delSel;
 function refreshButtons() {
@@ -1314,8 +1548,13 @@ function refreshButtons() {
   const has = !!(sel && findClip(sel));
   ['split', 'dup', 'del'].forEach((id) => $(id).disabled = !has || !!rec);
   $('mark').disabled = !proj.tracks.some((t) => t.clips.length) || !!rec;
-  const seg = !rec && activeSeg();
+  const seg = !rec && !autoMode && activeSeg();
   $('segBar').hidden = !seg;
+  $('autoBar').hidden = !autoMode;
+  $('autoBtn').classList.toggle('on', autoMode); $('autoBtn').setAttribute('aria-pressed', autoMode);
+  $('apVol').classList.toggle('on', autoParam === 'vol'); $('apPan').classList.toggle('on', autoParam === 'pan');
+  $('asClip').classList.toggle('on', autoScope === 'clip'); $('asTrack').classList.toggle('on', autoScope === 'track');
+  const atg = autoTarget(); $('aClear').disabled = !atg || !tgtPts(atg).length;
   $('del').textContent = seg ? 'Del part' : 'Delete';
   $('undo').disabled = !undoStack.length || !!rec; $('redo').disabled = !redoStack.length || !!rec;
 }
